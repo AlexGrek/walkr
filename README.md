@@ -52,5 +52,5 @@ Steps are separated by `;` and run in order.
 | `camera X Y Z TX TY TZ` | Views from a point towards a target. |
 | `camera player` | Returns to the player's view. |
 
-Every frame advances the game by 1/64 s, so a script always gives the same result. Real keyboard, mouse, touch and gamepad input is ignored, and losing focus does not pause. Pausing takes effect one frame after the key or tap: add `wait 1` before `info`.
+Every frame advances the game by 1/64 s, so a script always gives the same result. Real keyboard, mouse, touch and gamepad input is ignored, losing focus does not pause, and the cursor stays free. Pausing takes effect one frame after the key or tap: add `wait 1` before `info`.
 Paths cannot contain spaces. The exit code is nonzero if the script is malformed or a screenshot cannot be saved.

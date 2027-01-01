@@ -78,7 +78,7 @@ Each concern is a plugin registered in `src/main.rs`. Plugins communicate throug
 - `WorldPlugin` also inserts `DeathHeight`, 10 platform levels below the lowest tile.
 - `world/mesh.rs` draws stairs as voxel steps with vertex colours, while the trimesh collider makes them smooth slopes. The two differ on purpose.
 
-**Debug runs.** `debug.rs` is inert without `--debug`. Its `run_script` runs in `First`, before time advances, and sends ordinary keyboard and touch messages, so scripted input takes the same path as real input, which it drops. Time is frozen while a screenshot is pending, to keep runs reproducible. Gameplay code must not depend on the `Script` resource; only `pause_on_focus_loss` checks it.
+**Debug runs.** `debug.rs` is inert without `--debug`. Its `run_script` runs in `First`, before time advances, and sends ordinary keyboard and touch messages, so scripted input takes the same path as real input, which it drops. Time is frozen while a screenshot is pending, to keep runs reproducible. Gameplay code must not depend on the `Script` resource; only `pause_on_focus_loss` and `capture_cursor` check it, so a debug run neither pauses on focus loss nor takes the cursor.
 
 ## Tests
 

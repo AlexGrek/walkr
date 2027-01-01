@@ -7,7 +7,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
-use crate::pause::PauseState;
+use crate::{debug::Script, pause::PauseState};
 
 /// Radians per pixel of mouse motion.
 const MOUSE_SENSITIVITY: f32 = 0.002;
@@ -19,7 +19,11 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerInput>()
-            .add_systems(OnEnter(PauseState::Running), capture_cursor)
+            .add_systems(
+                OnEnter(PauseState::Running),
+                // A debug run ignores the mouse, so it must leave the cursor to the user.
+                capture_cursor.run_if(not(resource_exists::<Script>)),
+            )
             .add_systems(OnEnter(PauseState::Paused), (release_cursor, clear_input))
             .configure_sets(
                 RunFixedMainLoop,

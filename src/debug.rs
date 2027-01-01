@@ -431,9 +431,38 @@ fn send_touch(world: &mut World, point: Vec2, phase: TouchPhase) {
 
 #[cfg(test)]
 mod tests {
-    use bevy::input::InputPlugin as DevicePlugin;
+    use bevy::{
+        input::InputPlugin as DevicePlugin,
+        input_focus::InputFocus,
+        state::app::StatesPlugin,
+        window::{CursorGrabMode, CursorOptions, WindowFocused},
+    };
 
     use super::*;
+    use crate::{input::InputPlugin, pause::PausePlugin};
+
+    #[test]
+    fn leaves_the_cursor_free() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            DevicePlugin,
+            PausePlugin,
+            InputPlugin,
+        ))
+        .add_message::<WindowEvent>()
+        .add_message::<WindowFocused>()
+        .init_resource::<InputFocus>();
+        play(&mut app, parse("wait 3").unwrap());
+        app.world_mut().spawn(CursorOptions::default());
+        app.update();
+        app.update();
+        let mut cursor = app.world_mut().query::<&CursorOptions>();
+        let cursor = cursor.single(app.world()).unwrap();
+        assert!(cursor.visible);
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+    }
 
     #[test]
     fn parses_every_step() {

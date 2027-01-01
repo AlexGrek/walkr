@@ -39,7 +39,7 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-To see or measure the running game, use a `--debug` script instead of editing `src/main.rs`, always with `--windowed`. The steps are in `README.md` under "Debugging". Write screenshots outside the repository or delete them afterwards. Gameplay code must not depend on the `Script` resource in `src/debug.rs`.
+To see or measure the running game, use a `--debug` script instead of editing `src/main.rs`, always with `--windowed`. The steps are in `README.md` under "Debugging". Write screenshots outside the repository or delete them afterwards. Gameplay code must not depend on the `Script` resource in `src/debug.rs`; only `pause_on_focus_loss` and `capture_cursor` check it, so a debug run neither pauses on focus loss nor takes the cursor.
 
 `cargo run` starts fullscreen. Dependencies build at `opt-level = 3` in the dev profile, so expect a slow first build. On Windows, `.cargo/config.toml` selects `rust-lld`.
 
