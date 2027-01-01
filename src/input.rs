@@ -7,7 +7,12 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
-use crate::{debug::Script, pause::PauseState};
+use crate::{
+    debug::Script,
+    pause::PauseState,
+    player::LifeState,
+    settings::{Settings, SprintMode},
+};
 
 /// Radians per pixel of mouse motion.
 const MOUSE_SENSITIVITY: f32 = 0.002;
@@ -19,18 +24,28 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerInput>()
+            .init_resource::<Settings>()
             .add_systems(
                 OnEnter(PauseState::Running),
                 // A debug run ignores the mouse, so it must leave the cursor to the user.
+                capture_cursor
+                    .run_if(not(resource_exists::<Script>))
+                    .run_if(in_state(LifeState::Alive)),
+            )
+            .add_systems(
+                OnEnter(LifeState::Alive),
                 capture_cursor.run_if(not(resource_exists::<Script>)),
             )
             .add_systems(OnEnter(PauseState::Paused), (release_cursor, clear_input))
+            .add_systems(OnEnter(LifeState::Dead), (release_cursor, clear_input))
             .configure_sets(
                 RunFixedMainLoop,
                 GatherInput
                     .run_if(in_state(PauseState::Running))
-                    // Skips the frame of the switch: the press that resumed must not also jump.
+                    .run_if(in_state(LifeState::Alive))
+                    // Skips the frame of a switch: the press that resumed must not also jump.
                     .run_if(not(state_changed::<PauseState>))
+                    .run_if(not(state_changed::<LifeState>))
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
             )
             .add_systems(RunFixedMainLoop, gather_input.in_set(GatherInput))
@@ -50,6 +65,17 @@ pub struct PlayerInput {
     pub look: Vec2,
     /// Stays set until a fixed tick has seen it, so presses between ticks are not lost.
     pub jump: bool,
+    /// Toggles crouching. Latched like `jump`.
+    pub crouch: bool,
+    /// Held, like `movement`. Gameplay asks [`PlayerInput::sprinting`].
+    pub sprint: bool,
+}
+
+impl PlayerInput {
+    /// Sprinting only works forwards.
+    pub fn sprinting(&self) -> bool {
+        self.sprint && self.movement.y > 0.0
+    }
 }
 
 fn capture_cursor(mut cursor: Single<&mut CursorOptions>) {
@@ -73,6 +99,8 @@ pub fn gather_input(
     mouse_motion: Res<AccumulatedMouseMotion>,
     gamepads: Query<&Gamepad>,
     time: Res<Time>,
+    settings: Res<Settings>,
+    mut sprint_on: Local<bool>,
 ) {
     let axis =
         |positive, negative| f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative));
@@ -83,20 +111,32 @@ pub fn gather_input(
     // Mouse motion is already a per-frame delta, so it is not scaled by time.
     let mut look = mouse_motion.delta * Vec2::new(1.0, -1.0) * MOUSE_SENSITIVITY;
     let mut jump = keys.just_pressed(KeyCode::Space);
+    let mut crouch = keys.just_pressed(KeyCode::KeyC);
+    let hold_to_sprint = settings.sprint == SprintMode::Hold;
+    let mut toggle_sprint = !hold_to_sprint && keys.just_pressed(KeyCode::ShiftLeft);
 
     for gamepad in &gamepads {
         movement += gamepad.left_stick();
         look += gamepad.right_stick() * STICK_LOOK_SPEED * time.delta_secs();
         jump |= gamepad.just_pressed(GamepadButton::South);
+        // B toggles crouching, as in Dishonored.
+        crouch |= gamepad.just_pressed(GamepadButton::East);
+        // A stick is awkward to hold down, so its click always toggles.
+        toggle_sprint |= gamepad.just_pressed(GamepadButton::LeftThumb);
     }
 
     input.movement = movement.clamp_length_max(1.0);
     input.look = look;
+    // A toggled sprint also ends when the player stops or crouches.
+    *sprint_on = (*sprint_on ^ toggle_sprint) && movement.y > 0.0 && !crouch;
+    input.sprint = *sprint_on || (hold_to_sprint && keys.pressed(KeyCode::ShiftLeft));
     input.jump |= jump;
+    input.crouch |= crouch;
 }
 
 fn clear_pressed_actions(mut input: ResMut<PlayerInput>) {
     input.jump = false;
+    input.crouch = false;
 }
 
 #[cfg(test)]
@@ -110,6 +150,7 @@ mod tests {
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<AccumulatedMouseMotion>();
         world.init_resource::<Time>();
+        world.init_resource::<Settings>();
         world
     }
 
@@ -126,12 +167,13 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_moves_looks_and_jumps() {
+    fn gamepad_moves_looks_jumps_and_crouches() {
         let mut world = world();
         let mut gamepad = Gamepad::default();
         gamepad.analog_mut().set(GamepadAxis::LeftStickY, 0.5);
         gamepad.analog_mut().set(GamepadAxis::RightStickX, 1.0);
         gamepad.digital_mut().press(GamepadButton::South);
+        gamepad.digital_mut().press(GamepadButton::East);
         world.spawn(gamepad);
         world
             .resource_mut::<Time>()
@@ -141,6 +183,72 @@ mod tests {
         assert_eq!(input.movement, Vec2::new(0.0, 0.5));
         assert!((input.look.x - STICK_LOOK_SPEED.x * 0.1).abs() < 1e-5);
         assert!(input.jump);
+        assert!(input.crouch);
+    }
+
+    #[test]
+    fn stick_click_sprints_until_the_stick_is_released() {
+        let mut world = world();
+        let gather = world.register_system(gather_input);
+        let mut gamepad = Gamepad::default();
+        gamepad.analog_mut().set(GamepadAxis::LeftStickY, 1.0);
+        gamepad.digital_mut().press(GamepadButton::LeftThumb);
+        let gamepad = world.spawn(gamepad).id();
+        let mut sprints_with = |stick: f32| {
+            world.run_system(gather).unwrap();
+            let sprinting = world.resource::<PlayerInput>().sprinting();
+            let mut gamepad = world.get_mut::<Gamepad>(gamepad).unwrap();
+            gamepad.digital_mut().reset_all();
+            gamepad.analog_mut().set(GamepadAxis::LeftStickY, stick);
+            sprinting
+        };
+        assert!(sprints_with(1.0));
+        assert!(sprints_with(0.0));
+        assert!(!sprints_with(1.0));
+        assert!(!sprints_with(1.0));
+    }
+
+    /// Whether the player sprints in each frame with these keys held.
+    fn sprints(mode: SprintMode, frames: &[&[KeyCode]]) -> Vec<bool> {
+        let mut world = world();
+        world.resource_mut::<Settings>().sprint = mode;
+        let gather = world.register_system(gather_input);
+        let frame = |held: &&[KeyCode]| {
+            let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            for key in [KeyCode::KeyW, KeyCode::ShiftLeft, KeyCode::KeyC] {
+                if held.contains(&key) {
+                    keys.press(key);
+                } else {
+                    keys.release(key);
+                }
+            }
+            world.run_system(gather).unwrap();
+            world.resource::<PlayerInput>().sprinting()
+        };
+        frames.iter().map(frame).collect()
+    }
+
+    #[test]
+    fn sprint_key_holds_or_toggles() {
+        use KeyCode::{KeyC, KeyW, ShiftLeft};
+        let frames: [&[KeyCode]; 5] = [
+            &[KeyW, ShiftLeft],
+            &[KeyW, ShiftLeft],
+            &[KeyW],
+            &[KeyW, ShiftLeft],
+            &[KeyW],
+        ];
+        let held = sprints(SprintMode::Hold, &frames);
+        assert_eq!(held, [true, true, false, true, false]);
+        let toggled = sprints(SprintMode::Toggle, &frames);
+        assert_eq!(toggled, [true, true, true, false, false]);
+
+        // Stopping or crouching ends a toggled sprint.
+        for end in [&[][..], &[KeyW, KeyC]] {
+            let toggled = sprints(SprintMode::Toggle, &[&[KeyW, ShiftLeft], end, &[KeyW]]);
+            assert_eq!(toggled, [true, false, false]);
+        }
     }
 
     #[test]

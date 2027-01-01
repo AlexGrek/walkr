@@ -1,0 +1,4 @@
+# walkr settings, read at startup. Anything left out uses its default.
+
+# How Left Shift sprints: "hold" it down, or "toggle" with a press.
+sprint = "hold"

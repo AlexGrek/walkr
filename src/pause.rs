@@ -10,8 +10,8 @@ use bevy::{
 use crate::debug::Script;
 
 const BACKDROP: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
-const BUTTON: Color = Color::srgb(0.15, 0.16, 0.2);
-const BUTTON_FOCUSED: Color = Color::srgb(0.2, 0.4, 0.75);
+pub(crate) const BUTTON: Color = Color::srgb(0.15, 0.16, 0.2);
+pub(crate) const BUTTON_FOCUSED: Color = Color::srgb(0.2, 0.4, 0.75);
 
 pub struct PausePlugin;
 
@@ -120,21 +120,7 @@ fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>) {
 
     for action in MenuAction::ALL {
         let button = commands
-            .spawn((
-                action,
-                Button,
-                ChildOf(menu),
-                BackgroundColor(BUTTON),
-                Node {
-                    width: px(240),
-                    height: px(56),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border_radius: BorderRadius::all(px(8)),
-                    ..default()
-                },
-                children![Text::new(format!("{action:?}"))],
-            ))
+            .spawn((action, ChildOf(menu), menu_button(&format!("{action:?}"))))
             .observe(run_menu_action)
             .observe(focus_hovered_button)
             .id();
@@ -142,6 +128,23 @@ fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>) {
             focus.set(button, FocusCause::Navigated);
         }
     }
+}
+
+/// A menu button: the `Button` widget, the shared look and a label.
+pub(crate) fn menu_button(label: &str) -> impl Bundle {
+    (
+        Button,
+        BackgroundColor(BUTTON),
+        Node {
+            width: px(240),
+            height: px(56),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: BorderRadius::all(px(8)),
+            ..default()
+        },
+        children![Text::new(label.to_string())],
+    )
 }
 
 fn run_menu_action(
@@ -228,6 +231,7 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, PausePlugin, InputPlugin))
+            .init_state::<crate::player::LifeState>()
             .add_message::<WindowFocused>()
             .init_resource::<InputFocus>()
             .init_resource::<ButtonInput<KeyCode>>()

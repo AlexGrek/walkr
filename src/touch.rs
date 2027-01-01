@@ -1,4 +1,4 @@
-//! Touchscreen controls: a floating joystick, jump and menu buttons, and dragging anywhere else to look.
+//! Touchscreen controls: a floating joystick, jump, crouch and menu buttons, and dragging anywhere else to look.
 //! A finger keeps the role of the spot where it landed, wherever it moves afterwards.
 
 use bevy::{input::touch::Touch, prelude::*, window::PrimaryWindow};
@@ -6,14 +6,18 @@ use bevy::{input::touch::Touch, prelude::*, window::PrimaryWindow};
 use crate::{
     input::{GatherInput, PlayerInput, gather_input},
     pause::PauseState,
+    player::LifeState,
 };
 
 // All sizes are in logical pixels.
 const STICK_RADIUS: f32 = 70.0;
 const KNOB_RADIUS: f32 = 30.0;
+/// Pushing the finger this far forward, well past the joystick's edge, sprints.
+const SPRINT_DISTANCE: f32 = STICK_RADIUS * 1.5;
 /// The joystick appears wherever a finger lands in this bottom-left fraction of the window.
 const STICK_ZONE: Vec2 = Vec2::new(0.4, 0.6);
 const JUMP_RADIUS: f32 = 50.0;
+const CROUCH_RADIUS: f32 = 40.0;
 const MENU_RADIUS: f32 = 35.0;
 /// Gap between the window edges and the idle controls.
 const MARGIN: f32 = 50.0;
@@ -36,10 +40,11 @@ impl Plugin for TouchPlugin {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Stick,
     Jump,
+    Crouch,
     Menu,
     Look,
 }
@@ -48,6 +53,8 @@ fn role(touch: &Touch, window: Vec2) -> Role {
     let start = touch.start_position();
     if start.distance(jump_center(window)) <= JUMP_RADIUS {
         Role::Jump
+    } else if start.distance(crouch_center(window)) <= CROUCH_RADIUS {
+        Role::Crouch
     } else if start.distance(menu_center(window)) <= MENU_RADIUS {
         Role::Menu
     } else if start.x < window.x * STICK_ZONE.x && start.y > window.y * (1.0 - STICK_ZONE.y) {
@@ -59,6 +66,12 @@ fn role(touch: &Touch, window: Vec2) -> Role {
 
 fn jump_center(window: Vec2) -> Vec2 {
     window - Vec2::splat(MARGIN + JUMP_RADIUS)
+}
+
+/// Left of the jump button, on the same row.
+fn crouch_center(window: Vec2) -> Vec2 {
+    let jump = jump_center(window);
+    Vec2::new(jump.x - JUMP_RADIUS - MARGIN / 2.0 - CROUCH_RADIUS, jump.y)
 }
 
 fn menu_center(window: Vec2) -> Vec2 {
@@ -91,6 +104,7 @@ fn gather_touch(
     if let Some(touch) = stick_touch(&touches, window) {
         let stick = knob_offset(touch) / STICK_RADIUS * Vec2::new(1.0, -1.0);
         input.movement = (input.movement + stick).clamp_length_max(1.0);
+        input.sprint |= -touch.distance().y > SPRINT_DISTANCE;
     }
 
     // `Touch::delta` keeps its last value until the next touch event from any finger.
@@ -106,6 +120,10 @@ fn gather_touch(
     input.jump |= touches
         .iter_just_pressed()
         .any(|touch| role(touch, window) == Role::Jump);
+
+    input.crouch |= touches
+        .iter_just_pressed()
+        .any(|touch| role(touch, window) == Role::Crouch);
 
     if touches
         .iter_just_pressed()
@@ -123,9 +141,6 @@ struct StickBase;
 
 #[derive(Component)]
 struct StickKnob;
-
-#[derive(Component)]
-struct JumpButton;
 
 fn circle(radius: f32) -> Node {
     Node {
@@ -161,7 +176,7 @@ fn spawn_controls(mut commands: Commands) {
                 )],
             ),
             (
-                JumpButton,
+                Role::Jump,
                 Node {
                     right: px(MARGIN),
                     bottom: px(MARGIN),
@@ -169,6 +184,16 @@ fn spawn_controls(mut commands: Commands) {
                 },
                 BackgroundColor(IDLE_COLOR),
                 children![Text::new("Jump")],
+            ),
+            (
+                Role::Crouch,
+                Node {
+                    right: px(MARGIN * 1.5 + JUMP_RADIUS * 2.0),
+                    bottom: px(MARGIN + JUMP_RADIUS - CROUCH_RADIUS),
+                    ..circle(CROUCH_RADIUS)
+                },
+                BackgroundColor(IDLE_COLOR),
+                children![Text::new("Crouch")],
             ),
             (
                 Node {
@@ -186,12 +211,14 @@ fn spawn_controls(mut commands: Commands) {
 /// Shown from the first touch on, so players without a touchscreen never see them.
 fn show_controls(
     touches: Res<Touches>,
-    state: Res<State<PauseState>>,
+    pause: Res<State<PauseState>>,
+    life: Res<State<LifeState>>,
     mut touched: Local<bool>,
     mut visibility: Single<&mut Visibility, With<TouchControls>>,
 ) {
     *touched |= touches.any_just_pressed();
-    visibility.set_if_neq(if *touched && *state.get() == PauseState::Running {
+    let playing = *pause.get() == PauseState::Running && *life.get() == LifeState::Alive;
+    visibility.set_if_neq(if *touched && playing {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -203,7 +230,7 @@ fn update_controls(
     window: Single<&Window, With<PrimaryWindow>>,
     mut base: Single<&mut Node, (With<StickBase>, Without<StickKnob>)>,
     mut knob: Single<&mut Node, With<StickKnob>>,
-    mut jump: Single<&mut BackgroundColor, With<JumpButton>>,
+    mut buttons: Query<(&Role, &mut BackgroundColor)>,
 ) {
     let window = window.size();
     let (center, offset) = match stick_touch(&touches, window) {
@@ -218,22 +245,25 @@ fn update_controls(
     knob.left = px(STICK_RADIUS - KNOB_RADIUS + offset.x);
     knob.top = px(STICK_RADIUS - KNOB_RADIUS + offset.y);
 
-    let held = touches
-        .iter()
-        .any(|touch| role(touch, window) == Role::Jump);
-    jump.set_if_neq(BackgroundColor(if held {
-        ACTIVE_COLOR
-    } else {
-        IDLE_COLOR
-    }));
+    for (button, mut color) in &mut buttons {
+        let held = touches.iter().any(|touch| role(touch, window) == *button);
+        color.set_if_neq(BackgroundColor(if held {
+            ACTIVE_COLOR
+        } else {
+            IDLE_COLOR
+        }));
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::{
         input::{InputPlugin as DevicePlugin, touch::TouchPhase},
         input_focus::InputFocus,
         state::app::StatesPlugin,
+        time::TimeUpdateStrategy,
         window::{CursorOptions, WindowFocused},
     };
 
@@ -254,8 +284,11 @@ mod tests {
             InputPlugin,
             TouchPlugin,
         ))
+        // No fixed tick may run, however slow the machine: it would clear the latched presses.
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
         .add_message::<WindowFocused>()
-        .init_resource::<InputFocus>();
+        .init_resource::<InputFocus>()
+        .init_state::<LifeState>();
         app.world_mut().spawn((
             Window {
                 resolution: WINDOW.as_uvec2().into(),
@@ -308,6 +341,19 @@ mod tests {
     }
 
     #[test]
+    fn pushing_the_stick_past_its_edge_sprints() {
+        let mut app = app();
+        touch(&mut app, 1, TouchPhase::Started, STICK);
+        app.update();
+        for (distance, sprints) in [(1.0, false), (1.6, true), (1.0, false)] {
+            let position = STICK - Vec2::Y * STICK_RADIUS * distance;
+            touch(&mut app, 1, TouchPhase::Moved, position);
+            app.update();
+            assert_eq!(input(&app).sprinting(), sprints, "{distance}");
+        }
+    }
+
+    #[test]
     fn resting_finger_does_not_keep_turning() {
         let mut app = app();
         touch(&mut app, 1, TouchPhase::Started, LOOK);
@@ -336,6 +382,15 @@ mod tests {
         assert!(input.movement.y > 0.99);
         assert!(input.look.x > 0.0);
         assert!(input.jump);
+    }
+
+    #[test]
+    fn crouch_button_crouches() {
+        let mut app = app();
+        touch(&mut app, 1, TouchPhase::Started, crouch_center(WINDOW));
+        app.update();
+        assert!(input(&app).crouch);
+        assert!(!input(&app).jump);
     }
 
     #[test]

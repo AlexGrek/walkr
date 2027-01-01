@@ -9,7 +9,6 @@ use bevy::prelude::*;
 
 use map::{HyperMap, LEVEL, SUBHEIGHT_SIZE};
 
-const SEED: u64 = 0x5EED;
 /// Platform levels between the lowest platform and the death trigger.
 const DEATH_DEPTH: i32 = 10;
 
@@ -17,11 +16,18 @@ const DEATH_DEPTH: i32 = 10;
 #[derive(Resource)]
 pub struct DeathHeight(pub f32);
 
-pub struct WorldPlugin;
+pub struct WorldPlugin {
+    /// The same seed always builds the same city.
+    pub seed: u64,
+}
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        let map = generator::generate(SEED);
+        info!(
+            "Map seed {}, pass `--seed {}` to play it again",
+            self.seed, self.seed
+        );
+        let map = generator::generate(self.seed);
         let lowest = map.tiles().map(|(_, tile)| tile.height).min().unwrap_or(0);
         let death = (lowest - DEATH_DEPTH * LEVEL) as f32 * SUBHEIGHT_SIZE;
         app.insert_resource(map)

@@ -1,39 +1,47 @@
-use avian3d::{interpolation::TransformEasingSystems, prelude::*};
+use avian3d::interpolation::TransformEasingSystems;
 use bevy::prelude::*;
 
-use super::{Player, SPAWN_POINT, look::LookAngles};
+use super::{Health, Player, initial_state};
 use crate::world::DeathHeight;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(
+    app.init_state::<LifeState>().add_systems(
         FixedFirst,
-        respawn_fallen
+        die_or_respawn
             // Interpolation of this tick then starts at the spawn point, not in the void.
             .after(TransformEasingSystems::Reset)
-            .before(TransformEasingSystems::UpdateStart)
-            .run_if(resource_exists::<DeathHeight>),
+            .before(TransformEasingSystems::UpdateStart),
     );
 }
 
-fn respawn_fallen(
-    death_height: Res<DeathHeight>,
-    player: Single<
-        (
-            &mut Transform,
-            &mut LinearVelocity,
-            &mut GravityScale,
-            &mut LookAngles,
-        ),
-        With<Player>,
-    >,
-) {
-    let (mut transform, mut velocity, mut gravity, mut angles) = player.into_inner();
-    if transform.translation.y >= death_height.0 {
-        return;
-    }
-    info!("Player fell to their death at {}", transform.translation);
-    transform.translation = SPAWN_POINT;
-    velocity.0 = Vec3::ZERO;
-    gravity.0 = 1.0;
-    *angles = LookAngles::default();
+/// Running out of [`Health`] or falling below [`DeathHeight`] makes the player `Dead`. Whoever
+/// sets `Respawning` brings them back: the next fixed tick resets the player and makes them
+/// `Alive`.
+#[derive(States, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum LifeState {
+    #[default]
+    Alive,
+    Dead,
+    Respawning,
+}
+
+/// Exclusive, so the reset lands before interpolation starts, not at the next command flush.
+fn die_or_respawn(world: &mut World) {
+    let death_height = world.get_resource::<DeathHeight>().map(|d| d.0);
+    let mut player = world.query_filtered::<(Entity, &Transform), With<Player>>();
+    let (player, transform) = player.single(world).unwrap();
+    let position = transform.translation;
+    let next = match *world.resource::<State<LifeState>>().get() {
+        LifeState::Alive if death_height.is_some_and(|y| position.y < y) => {
+            info!("Player fell to their death at {position}");
+            world.get_mut::<Health>(player).unwrap().current = 0.0;
+            LifeState::Dead
+        }
+        LifeState::Respawning => {
+            world.entity_mut(player).insert(initial_state());
+            LifeState::Alive
+        }
+        _ => return,
+    };
+    world.resource_mut::<NextState<LifeState>>().set(next);
 }

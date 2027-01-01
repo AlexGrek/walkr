@@ -14,6 +14,8 @@ use crate::world::{
     map::{Ground, HyperMap, LEVEL, STAIRS_RISE, SUBHEIGHT_SIZE, TILE_SIZE, Tile},
 };
 
+/// A fixed city, so that the tours are the same on every run.
+const SEED: u64 = 0x5EED;
 const LEVELS: RangeInclusive<i32> = -2..=2;
 const TARGETS_PER_LEVEL: usize = 3;
 const STEPS: [IVec2; 4] = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y];
@@ -100,7 +102,7 @@ fn walk_to(app: &mut App, (at, tile): Place) {
 fn tour(level: i32) {
     let mut app = empty_app();
     app.init_asset::<StandardMaterial>()
-        .add_plugins(WorldPlugin);
+        .add_plugins(WorldPlugin { seed: SEED });
     app.finish();
     // The tours already run in parallel; spreading tiny systems over threads only slows them down.
     for (_, schedule) in app.world_mut().resource_mut::<Schedules>().iter_mut() {

@@ -1,8 +1,8 @@
-//! Plays a script from the command line: `--debug "wait 60; info; shot out/a.png"`.
-//! Without `--debug` the plugin does nothing.
+//! Plays scripts from `--debug-file PATH [PATH ...]` or `--debug "wait 60; info"`.
 
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -38,8 +38,12 @@ use crate::{
     player::{LookAngles, Player, PlayerCamera},
 };
 
+const USAGE: &str = "\
+  --debug-file PATH [PATH ...]   run script files in order
+  --debug \"STEP; STEP; ...\"     run an inline script";
+
 const STEPS: &str = "\
-Steps, separated by `;`:
+Separate steps with `;` or put them on separate lines in a file:
   wait FRAMES              let the game run
   shot PATH.png            save a screenshot
   info                     print the player's state
@@ -60,14 +64,11 @@ pub struct DebugPlugin;
 
 impl Plugin for DebugPlugin {
     fn build(&self, app: &mut App) {
-        let mut args = std::env::args().skip_while(|arg| arg != "--debug");
-        if args.next().is_none() {
-            return;
-        }
-        match parse(&args.next().unwrap_or_default()) {
+        match load_steps(std::env::args_os().skip(1)) {
+            Ok(steps) if steps.is_empty() => (),
             Ok(steps) => play(app, steps),
             Err(error) => {
-                eprintln!("--debug: {error}\n\n{STEPS}");
+                eprintln!("{error}\n\n{USAGE}\n\n{STEPS}");
                 std::process::exit(2);
             }
         }
@@ -123,9 +124,45 @@ enum Step {
     PlayerCamera,
 }
 
+fn load_steps(args: impl IntoIterator<Item = OsString>) -> Result<VecDeque<Step>, String> {
+    let mut args = args.into_iter().peekable();
+    let mut steps = VecDeque::new();
+    let is_value = |arg: &OsString| !arg.as_encoded_bytes().starts_with(b"--");
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--debug-file") => {
+                if !args.peek().is_some_and(is_value) {
+                    return Err("--debug-file needs at least one path".into());
+                }
+                while let Some(path) = args.next_if(is_value) {
+                    steps.extend(read_script_file(Path::new(&path))?);
+                }
+            }
+            Some("--debug") => {
+                let source = args.next_if(is_value).unwrap_or_default();
+                let source = source.to_str().ok_or("--debug: the script must be UTF-8")?;
+                steps.extend(parse(source).map_err(|error| format!("--debug: {error}"))?);
+            }
+            _ => (),
+        }
+    }
+    Ok(steps)
+}
+
+fn read_script_file(path: &Path) -> Result<VecDeque<Step>, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("--debug-file: cannot read `{}`: {error}", path.display()))?;
+    let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
+    parse_steps(source.split([';', '\n']))
+        .map_err(|error| format!("--debug-file: `{}`: {error}", path.display()))
+}
+
 fn parse(script: &str) -> Result<VecDeque<Step>, String> {
-    let steps = script
-        .split(';')
+    parse_steps(script.split(';'))
+}
+
+fn parse_steps<'a>(chunks: impl Iterator<Item = &'a str>) -> Result<VecDeque<Step>, String> {
+    let steps = chunks
         .map(str::trim)
         .filter(|step| !step.is_empty())
         .map(|step| parse_step(step).map_err(|error| format!("bad step `{step}`: {error}")))
@@ -442,6 +479,32 @@ mod tests {
     use crate::{input::InputPlugin, pause::PausePlugin};
 
     #[test]
+    fn chains_script_files_in_argument_order() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/debug_scripts");
+        let steps = load_steps([
+            "--debug-file".into(),
+            examples.join("spawn.txt").into_os_string(),
+            examples.join("walk.txt").into_os_string(),
+            "--windowed".into(),
+            "--seed".into(),
+            "1".into(),
+            "--debug".into(),
+            "wait 1".into(),
+        ]);
+        assert_eq!(
+            steps,
+            Ok([
+                Step::Wait(60),
+                Step::Info,
+                Step::Hold(KeyCode::KeyW, 32),
+                Step::Info,
+                Step::Wait(1),
+            ]
+            .into())
+        );
+    }
+
+    #[test]
     fn leaves_the_cursor_free() {
         let mut app = App::new();
         app.add_plugins((
@@ -453,7 +516,8 @@ mod tests {
         ))
         .add_message::<WindowEvent>()
         .add_message::<WindowFocused>()
-        .init_resource::<InputFocus>();
+        .init_resource::<InputFocus>()
+        .init_state::<crate::player::LifeState>();
         play(&mut app, parse("wait 3").unwrap());
         app.world_mut().spawn(CursorOptions::default());
         app.update();

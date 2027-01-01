@@ -1,11 +1,16 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use super::{HEIGHT, Player, RADIUS, look::LookAngles};
+use super::{
+    Player, RADIUS,
+    crouch::{Crouch, crouch, resize_body},
+    look::LookAngles,
+    slide::{Slide, slide},
+};
 use crate::input::PlayerInput;
 
 /// Radius of the cast ball relative to the capsule.
-const BALL_SCALE: f32 = 0.9;
+pub(super) const BALL_SCALE: f32 = 0.9;
 /// How far below the feet still counts as standing.
 const GROUND_TOLERANCE: f32 = 0.1;
 /// A falling player lands once the feet are this close to the ground.
@@ -14,15 +19,25 @@ const LANDING_GAP: f32 = 0.02;
 const GAP_CLOSING_RATE: f32 = 16.0;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(FixedUpdate, (walk, follow_ground, jump).chain());
+    app.add_systems(
+        FixedUpdate,
+        (walk, follow_ground, jump, crouch, slide, resize_body).chain(),
+    );
 }
 
 #[derive(Component)]
 pub struct MovementSettings {
     /// m/s
     pub walk_speed: f32,
-    /// m/s², also used for braking.
+    /// m/s
+    pub sprint_speed: f32,
+    /// m/s², also used for braking. The lower, the more inertia.
     pub ground_acceleration: f32,
+    /// Replaces `ground_acceleration` above walking speed.
+    pub sprint_acceleration: f32,
+    /// m/s²
+    // shortcut: the same on every floor, until tiles have a slide coefficient.
+    pub slide_deceleration: f32,
     /// m/s²
     pub air_acceleration: f32,
     /// Upward speed right after a jump, in m/s.
@@ -35,9 +50,12 @@ impl Default for MovementSettings {
     fn default() -> Self {
         Self {
             walk_speed: 6.0,
+            sprint_speed: 10.0,
             ground_acceleration: 60.0,
+            sprint_acceleration: 30.0,
+            slide_deceleration: 8.0,
             air_acceleration: 15.0,
-            jump_speed: 5.5,
+            jump_speed: 3.8,
             max_slope: 45_f32.to_radians(),
         }
     }
@@ -69,6 +87,7 @@ pub fn is_grounded(hits: &ShapeHits, settings: &MovementSettings) -> bool {
     ground(hits, settings).is_some()
 }
 
+#[allow(clippy::type_complexity)]
 fn walk(
     input: Res<PlayerInput>,
     time: Res<Time>,
@@ -78,19 +97,40 @@ fn walk(
             &LookAngles,
             &ShapeHits,
             &MovementSettings,
+            &Crouch,
+            &Slide,
         ),
         With<Player>,
     >,
 ) {
-    let (mut velocity, angles, hits, settings) = player.into_inner();
+    let (mut velocity, angles, hits, settings, crouch, slide) = player.into_inner();
     let direction = angles.yaw_rotation() * Vec3::new(input.movement.x, 0.0, -input.movement.y);
-    let acceleration = if is_grounded(hits, settings) {
-        settings.ground_acceleration
+    let speed = if slide.active {
+        0.0
+    } else if input.sprinting() && !crouch.active {
+        settings.sprint_speed
     } else {
-        settings.air_acceleration
+        settings.walk_speed
     };
-    let horizontal = Vec3::new(velocity.x, 0.0, velocity.z).move_towards(
-        direction * settings.walk_speed,
+    let horizontal = Vec3::new(velocity.x, 0.0, velocity.z);
+    let grounded = is_grounded(hits, settings);
+    let acceleration = if slide.active {
+        // Only the floor brakes a slide, so it keeps its speed over a ledge.
+        if grounded {
+            settings.slide_deceleration
+        } else {
+            0.0
+        }
+    } else if !grounded {
+        settings.air_acceleration
+    } else if horizontal.length() > settings.walk_speed {
+        // Depends on the speed, not the input, so momentum outlasts the sprint key.
+        settings.sprint_acceleration
+    } else {
+        settings.ground_acceleration
+    };
+    let horizontal = horizontal.move_towards(
+        direction * speed * crouch.speed_scale(),
         acceleration * time.delta_secs(),
     );
     velocity.x = horizontal.x;
@@ -99,18 +139,19 @@ fn walk(
 
 /// Keeps a standing player on the ground, so slopes neither launch nor slide them.
 /// Gravity is off exactly while the player is held to the ground this way.
-fn follow_ground(
+pub(super) fn follow_ground(
     player: Single<
         (
             &mut LinearVelocity,
             &mut GravityScale,
             &ShapeHits,
             &MovementSettings,
+            &Crouch,
         ),
         With<Player>,
     >,
 ) {
-    let (mut velocity, mut gravity, hits, settings) = player.into_inner();
+    let (mut velocity, mut gravity, hits, settings, crouch) = player.into_inner();
     let held = gravity.0 == 0.0;
     let Some(hit) = ground(hits, settings) else {
         if held {
@@ -123,7 +164,7 @@ fn follow_ground(
 
     let normal = hit.normal1;
     // The ball is thinner than the capsule, so it travels further the steeper the ground is.
-    let resting_distance = HEIGHT / 2.0 - RADIUS + RADIUS * (1.0 - BALL_SCALE) / normal.y;
+    let resting_distance = crouch.height() / 2.0 - RADIUS + RADIUS * (1.0 - BALL_SCALE) / normal.y;
     let gap = hit.distance - resting_distance;
     let slope_speed = -(normal.x * velocity.x + normal.z * velocity.z) / normal.y;
     // The cast still reaches the ground when a jump starts, so the rising player must be let go.
@@ -134,7 +175,7 @@ fn follow_ground(
     }
 }
 
-fn jump(
+pub(super) fn jump(
     input: Res<PlayerInput>,
     player: Single<
         (

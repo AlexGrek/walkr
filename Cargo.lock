@@ -6356,6 +6356,8 @@ dependencies = [
  "bevy",
  "keepawake",
  "rand",
+ "serde",
+ "toml",
 ]
 
 [[package]]
