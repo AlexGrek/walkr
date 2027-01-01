@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use super::{DIRS, Pipe, PipeMap};
-use crate::world::map::{Ground, HyperMap, STAIRS_RISE, SUBHEIGHTS};
+use crate::world::map::{Ground, HyperMap, STAIRS_RISE, SUBHEIGHTS, WALL_HEIGHT};
 use crate::world::structure::Structure;
 
 /// Pipelines to build, and random starts tried for them. Many starts fail or come out too short.
@@ -42,10 +42,13 @@ fn cell(map: &HyperMap, structure: &Structure, at: IVec3) -> Cell {
     let mut cell = Cell::Free;
     for tile in map.column(column) {
         let top = tile.height + tile.stairs.map_or(0, |_| STAIRS_RISE);
-        if tile.height - tile.thickness >= high || low >= top + HEADROOM {
+        let door = map.is_doorway(column, tile.height);
+        let headroom = if door { WALL_HEIGHT } else { HEADROOM };
+        if tile.height - tile.thickness >= high || low >= top + headroom {
             continue;
         }
-        if tile.stairs.is_some()
+        if door
+            || tile.stairs.is_some()
             || tile.walls != [false; 4]
             || tile.ground != Ground::Paving
             || column.abs().max_element() <= SPAWN_CLEARANCE

@@ -1,0 +1,8 @@
+teleport 0.9 0.95 -1.2
+look 0 0
+wait 20
+hold KeyF 1
+wait 60
+hold KeyW 45
+wait 10
+info

@@ -2,7 +2,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use super::{
-    Energy, Player, RADIUS,
+    Energy, Health, Player, RADIUS,
     crouch::{Crouch, crouch, resize_body},
     look::LookAngles,
     slide::{Slide, slide},
@@ -100,11 +100,13 @@ fn walk(
             &Crouch,
             &Slide,
             &mut Energy,
+            &Health,
         ),
         With<Player>,
     >,
 ) {
-    let (mut velocity, angles, hits, settings, crouch, slide, mut energy) = player.into_inner();
+    let (mut velocity, angles, hits, settings, crouch, slide, mut energy, health) =
+        player.into_inner();
     let direction = angles.yaw_rotation() * Vec3::new(input.movement.x, 0.0, -input.movement.y);
     let speed = if slide.active {
         0.0
@@ -133,7 +135,7 @@ fn walk(
         settings.ground_acceleration
     };
     let horizontal = horizontal.move_towards(
-        direction * speed * crouch.speed_scale(),
+        direction * speed * crouch.speed_scale() * health.speed_factor(),
         acceleration * time.delta_secs(),
     );
     velocity.x = horizontal.x;

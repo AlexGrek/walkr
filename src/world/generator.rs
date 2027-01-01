@@ -2,10 +2,18 @@
 //! what holds them up.
 
 use bevy::{platform::collections::HashSet, prelude::*};
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rand::{
+    RngExt, SeedableRng,
+    rngs::StdRng,
+    seq::{IndexedRandom, index::sample},
+};
 
 use super::{
-    map::{DIRECTIONS, Ground, HyperMap, LEVEL, STAIRS_RISE, SUBHEIGHTS, Tile, WALL_HEIGHT},
+    doors::MODELS,
+    map::{
+        DIRECTIONS, Doorway, Ground, HyperMap, LEVEL, STAIRS_RISE, SUBHEIGHTS, Tile, WALL_HEIGHT,
+        WallMaterial,
+    },
     mode::Mode,
     structure::{GIANT_WALL, Street, Structure},
 };
@@ -136,7 +144,9 @@ pub fn build(seed: u64, mode: Mode) -> (HyperMap, Structure) {
         lay_ground(&mut map);
     }
     let structure = Structure::support(mode, &squares, &streets);
-    build_walls(&mut rng, &mut map, &structure);
+    // Its own random stream, so that looks never change the layout of a seed.
+    let mut looks = StdRng::seed_from_u64(seed ^ 0x3A7E_0000);
+    build_walls(&mut rng, &mut looks, &mut map, &structure);
     (map, structure)
 }
 
@@ -178,13 +188,19 @@ fn is_free(map: &HyperMap, claimed: &Claimed, at: IVec2, tile: Tile) -> bool {
 }
 
 /// Rooms without a roof at random places on the squares and the ground platform. Each claims its tiles and the ring around
-/// them, so there is always a way round and through the door.
+/// them, so there is always a way round and through the door. `looks` picks a material for each room
+/// and the 2 to 4 door models of the city, which the rooms take in turn so that as many as possible
+/// show up.
 fn build_rooms(
     rng: &mut StdRng,
+    looks: &mut StdRng,
+    materials: &[WallMaterial],
     map: &mut HyperMap,
     tiles: &[(IVec2, Tile)],
     claimed: &mut Claimed,
 ) {
+    let count = looks.random_range(2..=4);
+    let models = sample(looks, MODELS.len(), count).into_vec();
     for _ in 0..ROOM_ATTEMPTS {
         let (low, tile) = tiles[rng.random_range(0..tiles.len())];
         let size = IVec2::new(rng.random_range(4..=6), rng.random_range(4..=6));
@@ -202,6 +218,15 @@ fn build_rooms(
             continue;
         }
         claimed.extend(area.iter().map(|&at| (low + at, tile.height)));
+        let material = materials[looks.random_range(0..materials.len())];
+        map.doors.push(Doorway {
+            at: low
+                + door_side.perp().abs() * door
+                + (size - IVec2::ONE) * door_side.max(IVec2::ZERO),
+            height: tile.height,
+            side: door_side,
+            model: models[map.doors.len() % models.len()],
+        });
         let inside = |at: IVec2| at.cmpge(IVec2::ZERO).all() && at.cmplt(size).all();
         for at in area.into_iter().filter(|&at| inside(at)) {
             let along = at.dot(door_side.perp().abs());
@@ -210,19 +235,22 @@ fn build_rooms(
                 .into_iter()
                 .filter(|&side| !inside(at + side) && !is_door(side))
                 .fold(tile, Tile::walled);
-            map.set(low + at, walled);
+            map.set(low + at, Tile { material, ..walled });
         }
     }
 }
 
 /// Rooms, then straight runs of walls at random places. Each run claims the tiles along both its sides and one
 /// more at either end, so there is always a way around it and every tile stays reachable.
-fn build_walls(rng: &mut StdRng, map: &mut HyperMap, structure: &Structure) {
+fn build_walls(rng: &mut StdRng, looks: &mut StdRng, map: &mut HyperMap, structure: &Structure) {
     let tiles = sorted(map);
     // The player spawns where these four tiles meet.
     let mut claimed = HashSet::from([(-1, -1), (-1, 0), (0, -1), (0, 0)].map(|at| (at.into(), 0)));
     claimed.extend(structure.footprints());
-    build_rooms(rng, map, &tiles, &mut claimed);
+    // A city uses only some of the materials.
+    let count = looks.random_range(2..=4);
+    let materials: Vec<_> = WallMaterial::ALL.sample(looks, count).copied().collect();
+    build_rooms(rng, looks, &materials, map, &tiles, &mut claimed);
     for _ in 0..WALL_ATTEMPTS {
         let (at, tile) = tiles[rng.random_range(0..tiles.len())];
         let side = DIRECTIONS[rng.random_range(0..4)];
@@ -241,8 +269,15 @@ fn build_walls(rng: &mut StdRng, map: &mut HyperMap, structure: &Structure) {
             row.iter()
                 .flat_map(|&at| [(at, tile.height), (at + side, tile.height)]),
         );
+        let material = materials[looks.random_range(0..materials.len())];
         for &at in &row[1..row.len() - 1] {
-            map.set(at, tile.walled(side));
+            map.set(
+                at,
+                Tile {
+                    material,
+                    ..tile.walled(side)
+                },
+            );
         }
     }
 }
@@ -410,6 +445,62 @@ mod tests {
             println!("{seed}: {} rooms", corners / 4);
             assert!(corners > 0 && corners % 4 == 0, "{seed}: {corners}");
         }
+    }
+
+    #[test]
+    fn every_room_has_a_door_between_walls_of_its_material() {
+        for (seed, (map, _)) in cities() {
+            let corners = map
+                .tiles()
+                .filter(|(_, tile)| tile.walls.iter().filter(|&&wall| wall).count() == 2)
+                .count();
+            assert_eq!(map.doors.len(), corners / 4, "{seed}");
+            for door in &map.doors {
+                let tile = |at| {
+                    let found = map
+                        .column(at)
+                        .iter()
+                        .find(|tile| tile.height == door.height);
+                    *found.unwrap_or_else(|| panic!("{seed}: no tile at {at}"))
+                };
+                let [first, last] = door.tiles();
+                let along = last - first;
+                for at in [first, last] {
+                    assert!(map.walkable(at, tile(at), door.side).is_some(), "{seed}");
+                }
+                let beside = [tile(first - along), tile(last + along)];
+                assert!(beside.iter().all(|tile| tile.has_wall(door.side)), "{seed}");
+                assert_eq!(beside[0].material, beside[1].material, "{seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_city_uses_two_to_four_wall_materials_and_every_material_turns_up() {
+        let mut seen = HashSet::new();
+        for seed in 0..40 {
+            let materials: HashSet<_> = generate(seed)
+                .tiles()
+                .filter(|(_, tile)| tile.walls.contains(&true))
+                .map(|(_, tile)| tile.material)
+                .collect();
+            assert!((2..=4).contains(&materials.len()), "seed {seed}");
+            seen.extend(materials);
+        }
+        assert_eq!(seen.len(), WallMaterial::ALL.len());
+    }
+
+    #[test]
+    fn a_city_uses_two_to_four_door_models_and_every_model_turns_up() {
+        let mut seen = HashSet::new();
+        for seed in 0..40 {
+            let doors = generate(seed).doors;
+            let models: HashSet<_> = doors.iter().map(|door| door.model).collect();
+            assert!(models.len() <= 4, "seed {seed}");
+            assert!(models.len() >= doors.len().min(2), "seed {seed}");
+            seen.extend(models);
+        }
+        assert_eq!(seen.len(), MODELS.len());
     }
 
     #[test]

@@ -4,13 +4,15 @@ use std::{thread, time::Duration};
 
 use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
+use super::sight::{VIEW_RANGE, can_see};
 use super::*;
 use crate::{
     input::PlayerInput,
     player::{PlayerPlugin, RADIUS as PLAYER_RADIUS},
     world::{
         Mode, WorldConfig, WorldPlugin, collider,
-        map::{Ground, Tile},
+        doors::{DoorsPlugin, MODELS},
+        map::{Doorway, Ground, Tile},
     },
 };
 
@@ -43,7 +45,12 @@ fn app() -> App {
 
 /// A floor too close to the spawn point for random patrols, with one enemy facing away.
 fn arena(walls: &[(IVec2, IVec2)]) -> App {
+    arena_with_doors(walls, Vec::new())
+}
+
+fn arena_with_doors(walls: &[(IVec2, IVec2)], doors: Vec<Doorway>) -> App {
     let mut map = HyperMap::default();
+    map.doors = doors;
     for x in -5..=5 {
         for y in -11..=5 {
             let at = IVec2::new(x, y);
@@ -58,6 +65,9 @@ fn arena(walls: &[(IVec2, IVec2)]) -> App {
         .collect();
 
     let mut app = app();
+    app.add_plugins(DoorsPlugin)
+        .init_asset::<bevy::world_serialization::WorldAsset>()
+        .add_message::<crate::interaction::Interact>();
     app.world_mut().spawn((
         MapCollider,
         RigidBody::Static,
@@ -116,6 +126,49 @@ fn wait_for(app: &mut App, mood: Mood, limit: usize) -> usize {
     panic!("not {mood:?} after {limit} ticks");
 }
 
+/// A wall across the whole arena, with a door between the player and the enemy.
+#[test]
+fn opens_doors_on_its_way_but_cannot_see_through_them() {
+    let row = -3;
+    let walls: Vec<_> = (-5..=5)
+        .filter(|x| ![0, 1].contains(x))
+        .map(|x| (IVec2::new(x, row), IVec2::NEG_Y))
+        .collect();
+    for model in 0..MODELS.len() {
+        let door = Doorway {
+            at: IVec2::new(0, row),
+            height: 0,
+            side: IVec2::NEG_Y,
+            model,
+        };
+        let mut app = arena_with_doors(&walls, vec![door]);
+        // It patrols up to the door and back without noticing the player behind it.
+        for _ in 0..4 * SECOND {
+            app.update();
+            assert_eq!(enemy(&mut app).0, Mood::Calm, "model {model}");
+        }
+        // Sent to the player's side, it opens the door and gets there.
+        let goal = (IVec2::ZERO, FLOOR);
+        let mut enemies = app.world_mut().query::<&mut Enemy>();
+        enemies.single_mut(app.world_mut()).unwrap().chase = Some(Chase {
+            goal,
+            planned: false,
+            searched: 0.0,
+        });
+        wait_for_death(&mut app, model);
+    }
+}
+
+fn wait_for_death(app: &mut App, model: usize) {
+    for _ in 0..6 * SECOND {
+        app.update();
+        if life(app) == LifeState::Dead {
+            return;
+        }
+    }
+    panic!("model {model} kept the enemy out at {}", enemy(app).1);
+}
+
 #[test]
 fn stares_for_two_seconds_then_chases_and_kills() {
     let mut app = arena(&[]);
@@ -140,6 +193,36 @@ fn stares_for_two_seconds_then_chases_and_kills() {
         (at.z / TILE_SIZE - 0.5 - PATROL[0] as f32).abs() < 0.1,
         "{at}"
     );
+}
+
+#[test]
+fn takes_longer_to_chase_a_crouched_player() {
+    let mut app = arena(&[]);
+    app.world_mut().resource_mut::<PlayerInput>().crouch = true;
+    app.update();
+    app.world_mut().resource_mut::<PlayerInput>().crouch = false;
+    wait_for(&mut app, Mood::Alert, SECOND);
+
+    let staring = wait_for(&mut app, Mood::Excited, 4 * SECOND);
+    assert!(
+        (3 * SECOND..4 * SECOND).contains(&staring),
+        "{staring} ticks"
+    );
+}
+
+#[test]
+fn takes_longer_to_chase_with_only_the_upper_body_visible() {
+    let mut app = arena(&[]);
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(1.8, 1.15, 0.18),
+        Transform::from_xyz(0.0, 0.575, -1.5),
+    ));
+    wait_for(&mut app, Mood::Alert, SECOND);
+
+    // One of the five samples is visible. The 2-second buildup takes 10 seconds.
+    let staring = wait_for(&mut app, Mood::Excited, 11 * SECOND);
+    assert!(staring.abs_diff(10 * SECOND) <= 1, "{staring} ticks");
 }
 
 #[test]

@@ -2,7 +2,8 @@
 
 use super::faces::{Faces, Side};
 use super::map::{
-    DIRECTIONS, HyperMap, SUBHEIGHT_SIZE, SUBTILE_SIZE, SUBTILES, TILE_SIZE, Tile, WALL_HEIGHT,
+    DIRECTIONS, HyperMap, SUBHEIGHT_SIZE, SUBTILE_SIZE, SUBTILES, Skin, TILE_SIZE, Tile,
+    WALL_HEIGHT, WallMaterial,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -22,8 +23,11 @@ pub(super) fn point(cell: IVec2, size: f32, height: f32) -> Vec3 {
     Vec3::new(at.x, height * SUBHEIGHT_SIZE, at.y)
 }
 
+/// The meshes of a chunk by material, `None` for the ground.
+pub type ChunkMeshes = Vec<(Option<WallMaterial>, Mesh)>;
+
 /// The voxels of one chunk: every subtile is a block, with sides where no neighbour covers them.
-pub fn chunk_mesh(map: &HyperMap, chunk: IVec2) -> Mesh {
+pub fn chunk_meshes(map: &HyperMap, chunk: IVec2) -> ChunkMeshes {
     let mut faces = Faces::default();
     for (at, tile) in map.tiles_in(chunk) {
         for y in 0..SUBTILES {
@@ -32,14 +36,21 @@ pub fn chunk_mesh(map: &HyperMap, chunk: IVec2) -> Mesh {
             }
         }
     }
-    faces.mesh()
+    faces.meshes()
 }
 
 fn block(faces: &mut Faces, map: &HyperMap, at: IVec2, tile: Tile, subtile: IVec2) {
     let column = at * SUBTILES + subtile;
     let (floor, height) = tile.subtile_span(subtile);
-    faces.add(Side::Up, height, column, tile.ground);
-    faces.add(Side::Down, floor, column, tile.ground);
+    let ground = Skin::Ground(tile.ground);
+    let glass = Skin::Wall(WallMaterial::Glass);
+    let top = tile.skin(subtile, height - 1).unwrap_or(ground);
+    faces.add(Side::Up, height, column, top);
+    if top == glass {
+        // The floor below it shows through.
+        faces.add(Side::Up, tile.subtile_height(subtile), column, ground);
+    }
+    faces.add(Side::Down, floor, column, ground);
     for d in DIRECTIONS {
         let next = subtile + d;
         let inside = next.cmpge(IVec2::ZERO).all() && next.cmplt(IVec2::splat(SUBTILES)).all();
@@ -50,13 +61,18 @@ fn block(faces: &mut Faces, map: &HyperMap, at: IVec2, tile: Tile, subtile: IVec
         let plane = column.max(column + d).dot(d.abs());
         let along = column.dot(d.perp().abs());
         for level in floor..height {
+            let Some(skin) = tile.skin(subtile, level) else {
+                continue;
+            };
+            // Glass hides nothing but more glass.
             let covered = neighbours.iter().any(|other| {
-                let (low, high) = other.subtile_span(local);
-                (low..high).contains(&level)
+                other
+                    .skin(local, level)
+                    .is_some_and(|other| other != glass || skin == glass)
             });
             if !covered {
                 let cell = IVec2::new(along, level);
-                faces.add(Side::Out(d), plane, cell, tile.ground);
+                faces.add(Side::Out(d), plane, cell, skin);
             }
         }
     }
@@ -196,7 +212,13 @@ mod tests {
     }
 
     /// Checks that all faces look outwards; returns their number and their total area.
-    fn faces(mesh: &Mesh) -> (usize, f32) {
+    fn faces(meshes: &[(Option<WallMaterial>, Mesh)]) -> (usize, f32) {
+        let (quads, areas): (Vec<_>, Vec<_>) =
+            meshes.iter().map(|(_, mesh)| mesh_faces(mesh)).unzip();
+        (quads.iter().sum(), areas.iter().sum())
+    }
+
+    fn mesh_faces(mesh: &Mesh) -> (usize, f32) {
         let read = |attribute| mesh.attribute(attribute).unwrap().as_float3().unwrap();
         let positions = read(Mesh::ATTRIBUTE_POSITION);
         let normals = read(Mesh::ATTRIBUTE_NORMAL);
@@ -215,7 +237,7 @@ mod tests {
     fn lone_tile_is_a_closed_slab() {
         let mut map = HyperMap::default();
         map.set(IVec2::ZERO, Tile::flat(Ground::Dirt, 0));
-        let (quads, area) = faces(&chunk_mesh(&map, IVec2::ZERO));
+        let (quads, area) = faces(&chunk_meshes(&map, IVec2::ZERO));
         assert_eq!(quads, 6);
         assert!((area - 2.0 * TOP - 4.0 * SIDE).abs() < 1e-3);
     }
@@ -227,7 +249,7 @@ mod tests {
         map.set(IVec2::X, Tile::flat(Ground::Dirt, 0));
         // Another level overhead must not hide anything.
         map.set(IVec2::X, Tile::flat(Ground::Dirt, LEVEL));
-        let (quads, area) = faces(&chunk_mesh(&map, IVec2::ZERO));
+        let (quads, area) = faces(&chunk_meshes(&map, IVec2::ZERO));
         // The two that touch are one slab.
         assert_eq!(quads, 2 * 6);
         assert!((area - 6.0 * TOP - 10.0 * SIDE).abs() < 1e-3);
@@ -240,7 +262,7 @@ mod tests {
         map.set(IVec2::ZERO, stairs(IVec2::X, -3));
         map.set(IVec2::X, Tile::flat(Ground::Asphalt, 7));
         for chunk in map.chunks() {
-            faces(&chunk_mesh(&map, chunk));
+            faces(&chunk_meshes(&map, chunk));
         }
     }
 
@@ -282,7 +304,7 @@ mod tests {
         for side in DIRECTIONS {
             let mut map = HyperMap::default();
             map.set(IVec2::ZERO, Tile::flat(Ground::Dirt, 0).walled(side));
-            let (_, area) = faces(&chunk_mesh(&map, IVec2::ZERO));
+            let (_, area) = faces(&chunk_meshes(&map, IVec2::ZERO));
             let around = 2.0 * (TILE_SIZE + SUBTILE_SIZE);
             let wall = around * WALL_HEIGHT as f32 * SUBHEIGHT_SIZE;
             assert!(
@@ -290,6 +312,28 @@ mod tests {
                 "{side}"
             );
         }
+    }
+
+    #[test]
+    fn what_stands_behind_glass_is_drawn() {
+        let wall = |material| Tile {
+            material,
+            ..Tile::flat(Ground::Dirt, 0).walled(IVec2::X)
+        };
+        let area = |first, second| {
+            let mut map = HyperMap::default();
+            map.set(IVec2::ZERO, wall(first));
+            map.set(IVec2::Y, wall(second));
+            faces(&chunk_meshes(&map, IVec2::ZERO)).1
+        };
+        let (brick, glass) = (WallMaterial::Brick, WallMaterial::Glass);
+        let opaque = area(brick, brick);
+        let foot = TILE_SIZE * SUBTILE_SIZE;
+        // The floor under each glass wall shows.
+        assert!((area(glass, glass) - opaque - 2.0 * foot).abs() < 1e-3);
+        // So does the end of the brick wall that the glass touches.
+        let end = SUBTILE_SIZE * WALL_HEIGHT as f32 * SUBHEIGHT_SIZE;
+        assert!((area(glass, brick) - opaque - foot - end).abs() < 1e-3);
     }
 
     #[test]

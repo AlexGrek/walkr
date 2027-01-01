@@ -4,6 +4,7 @@
 //! Map coordinates are `IVec2`, where `x` is world X and `y` is world Z.
 
 use bevy::{platform::collections::HashMap, prelude::*};
+use serde::{Deserialize, Serialize};
 
 use crate::player;
 
@@ -32,12 +33,80 @@ pub const CHUNK: i32 = 16;
 
 const CHUNK_AREA: usize = (CHUNK * CHUNK) as usize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
     Paving,
     Asphalt,
     Cobble,
     Dirt,
+}
+
+/// What walls are made of.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WallMaterial {
+    #[default]
+    Concrete,
+    Brick,
+    Metal,
+    Wood,
+    /// Frosted: lets light and shapes through to the eye, but enemies cannot see through it.
+    Glass,
+}
+
+impl WallMaterial {
+    pub const ALL: [WallMaterial; 5] = [
+        WallMaterial::Concrete,
+        WallMaterial::Brick,
+        WallMaterial::Metal,
+        WallMaterial::Wood,
+        WallMaterial::Glass,
+    ];
+}
+
+/// What a voxel is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skin {
+    Ground(Ground),
+    Wall(WallMaterial),
+}
+
+/// A gap in a room's wall, two tiles wide with at least one tile of wall on either side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Doorway {
+    /// The first of the two tiles inside the room, along positive x or y.
+    pub at: IVec2,
+    /// Of the floor, in subheights.
+    pub height: i32,
+    /// The way out, one of [`DIRECTIONS`]. The door stands in the line of the wall on this side.
+    pub side: IVec2,
+    /// Index into `doors::MODELS`.
+    pub model: usize,
+}
+
+impl Doorway {
+    /// The two tiles inside the room that the doorway opens from.
+    pub fn tiles(&self) -> [IVec2; 2] {
+        [self.at, self.at + self.side.perp().abs()]
+    }
+
+    /// Whether the step between two tiles at the doorway's height leads through it, either way.
+    pub fn crossed_by(&self, a: IVec2, b: IVec2) -> bool {
+        let inside = self.tiles();
+        let outside = inside.map(|at| at + self.side);
+        (inside.contains(&a) && outside.contains(&b))
+            || (inside.contains(&b) && outside.contains(&a))
+    }
+
+    /// The steps that an open hinged leaf blocks, as a tile and a direction: sideways out of the
+    /// tiles before and behind the doorway.
+    pub fn leaf_steps(&self) -> impl Iterator<Item = (IVec2, IVec2)> {
+        let [first, last] = self.tiles();
+        let along = last - first;
+        [IVec2::ZERO, self.side]
+            .into_iter()
+            .flat_map(move |out| [(first + out, -along), (last + out, along)])
+            .flat_map(|(at, step)| [(at, step), (at + step, -step)])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +120,8 @@ pub struct Tile {
     pub thickness: i32,
     /// Walls on the outermost subtiles of each side, in the order of [`DIRECTIONS`].
     pub walls: [bool; 4],
+    /// Of all its walls. Means nothing on a tile without any.
+    pub material: WallMaterial,
 }
 
 impl Tile {
@@ -61,6 +132,7 @@ impl Tile {
             stairs: None,
             thickness: THICKNESS,
             walls: [false; 4],
+            material: WallMaterial::Concrete,
         }
     }
 
@@ -98,6 +170,18 @@ impl Tile {
         (surface - self.thickness, top)
     }
 
+    /// What fills a subtile at a height, if anything does.
+    pub fn skin(&self, subtile: IVec2, level: i32) -> Option<Skin> {
+        let (low, high) = self.subtile_span(subtile);
+        (low..high).contains(&level).then(|| {
+            if level < self.subtile_height(subtile) {
+                Skin::Ground(self.ground)
+            } else {
+                Skin::Wall(self.material)
+            }
+        })
+    }
+
     /// Height of the walkable surface of a subtile, in subheights. `subtile` is `0..SUBTILES` per axis.
     pub fn subtile_height(&self, subtile: IVec2) -> i32 {
         let Some(up) = self.stairs else {
@@ -118,6 +202,7 @@ impl Tile {
 #[derive(Resource, Default)]
 pub struct HyperMap {
     chunks: HashMap<IVec2, Vec<Vec<Tile>>>,
+    pub doors: Vec<Doorway>,
 }
 
 impl HyperMap {
@@ -157,6 +242,13 @@ impl HyperMap {
             .filter(|other| !tile.has_wall(step) && !other.has_wall(-step))
     }
 
+    /// Whether a door stands on the edge of this tile. Like a wall, it is [`WALL_HEIGHT`] high.
+    pub fn is_doorway(&self, at: IVec2, height: i32) -> bool {
+        self.doors
+            .iter()
+            .any(|door| door.height == height && door.tiles().contains(&at))
+    }
+
     /// Positions of the existing chunks, in no particular order.
     pub fn chunks(&self) -> impl Iterator<Item = IVec2> {
         self.chunks.keys().copied()
@@ -190,6 +282,28 @@ fn local_index(tile: IVec2) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doorways_know_the_steps_through_and_beside_them() {
+        for side in DIRECTIONS {
+            let door = Doorway {
+                at: IVec2::new(3, -4),
+                height: 0,
+                side,
+                model: 0,
+            };
+            let [first, last] = door.tiles();
+            assert!(door.crossed_by(first, first + side) && door.crossed_by(last + side, first));
+            assert!(!door.crossed_by(first, last) && !door.crossed_by(first, first - side));
+            assert!(!door.crossed_by(first * 2 - last, first * 2 - last + side));
+
+            let blocked: Vec<_> = door.leaf_steps().collect();
+            assert_eq!(blocked.len(), 8);
+            assert!(blocked.contains(&(first, first - last)));
+            assert!(blocked.contains(&(last * 2 - first + side, first - last)));
+            assert!(!blocked.contains(&(first, last - first)));
+        }
+    }
 
     #[test]
     fn negative_tiles_keep_their_place() {

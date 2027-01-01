@@ -1,6 +1,7 @@
 # Voxel props -> assets/models/{trash_can,toilet,hydrant,table}.glb and the pipe segments
 # pipe{,2}_{straight,elbow,end}.glb (10x10x10 cell, origin at its centre) and the power grid models
-# electric_{box,panel}, pole, pole_transformer, transformer_pad (sizes must match src/world/power/mod.rs).
+# electric_{box,panel}, pole, pole_transformer, transformer_pad (sizes must match src/world/power/mod.rs),
+# and the door_* leaves (10x26) and shutter slats (20x2).
 # Axes after export: voxel x = Bevy +X, voxel z = Bevy +Y (up), voxel y = Bevy -Z, so the FRONT (+Z in
 # Bevy) is voxel y=0 and the back is the highest y. Default origin = footprint centre at the feet.
 # Run: blender -b --factory-startup -P props.py
@@ -43,8 +44,9 @@ def export(name, vox, colors, w, d, origin=None):
 
     for (x, y, z), m in vox.items():
         for (dx, dy, dz), quad in FACES:
-            if (x + dx, y + dy, z + dz) in vox:
-                continue  # hidden face
+            n = vox.get((x + dx, y + dy, z + dz))
+            if n is not None and not (colors[m][3] == 1 and colors[n][3] < 1):
+                continue  # hidden face; opaque faces stay visible behind translucent voxels
             f = bm.faces.new([vert((x + a, y + b, z + c)) for a, b, c in quad])
             f.material_index = m
 
@@ -61,6 +63,8 @@ def export(name, vox, colors, w, d, origin=None):
         bsdf.inputs["Base Color"].default_value = col
         bsdf.inputs["Roughness"].default_value = 0.9
         bsdf.inputs["Metallic"].default_value = 0.0
+        if col[3] < 1:
+            bsdf.inputs["Alpha"].default_value = col[3]
         mesh.materials.append(mat)
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -214,3 +218,79 @@ for x in (0, 7):
     for z in (3, 5, 7):
         box(vox, SEAM, (x,), range(1, 5), (z,))
 export("transformer_pad", vox, POWER_COLORS, 8, 6)
+
+
+# Doors. A leaf fills x 0..10, z 0..26; x=0 is the hinge edge, x=9 meets the other leaf, which is the
+# same model turned 180 degrees. Hinged leaves sit at y=1 with handles at y 0 and 2; sliding ones are flat.
+GLASS = (0.74, 0.86, 0.90, 0.72)
+PAPER = (0.95, 0.90, 0.78, 0.85)
+SILVER_DOOR = (0.70, 0.72, 0.75, 1)
+
+
+def door(name, colors, paint, handle=(), hm=0):
+    """paint(x, z) -> colour index. Any `handle` (x, z) spots make the leaf hinged and stick out."""
+    y = 1 if handle else 0
+    vox = {(x, y, z): paint(x, z) for x in range(10) for z in range(26)}
+    for x, z in handle:
+        vox[(x, 0, z)] = vox[(x, 2, z)] = hm
+    export(name, vox, colors, 10, 2 * y + 1)
+
+
+def edge(x, z):
+    return x in (0, 9) or z in (0, 25)
+
+
+# Hinged.
+door("door_planks", [(0.17, 0.085, 0.035, 1), (0.12, 0.06, 0.025, 1), (0.22, 0.12, 0.055, 1),
+                     (0.045, 0.045, 0.05, 1), (0.10, 0.10, 0.11, 1)],
+     lambda x, z: 3 if z in (4, 5, 20, 21) else (0, 1, 2, 0, 1)[x // 2],
+     handle=[(8, 10), (8, 11), (8, 12)], hm=4)
+
+door("door_panelled", [(0.030, 0.150, 0.075, 1), (0.014, 0.075, 0.038, 1), (0.75, 0.50, 0.10, 1)],
+     lambda x, z: int(x in (1, 2, 3, 6, 7, 8) and (2 <= z <= 8 or 14 <= z <= 23)),
+     handle=[(8, 11), (8, 12)], hm=2)
+
+
+def porthole(x, z):
+    r = (x + 0.5 - 5) ** 2 + (z + 0.5 - 17) ** 2
+    return 2 if r < 7 else 1 if r < 16 else 0
+
+
+door("door_porthole", [(0.16, 0.25, 0.34, 1), (0.55, 0.62, 0.68, 1), GLASS, SILVER_DOOR], porthole,
+     handle=[(8, 10), (8, 11), (8, 12)], hm=3)
+
+door("door_office", [(0.55, 0.30, 0.12, 1), (0.34, 0.17, 0.065, 1), GLASS, SILVER_DOOR],
+     lambda x, z: 2 if 2 <= x <= 7 and 14 <= z <= 23 else 1 if 1 <= x <= 8 and 13 <= z <= 24 else 0,
+     handle=[(7, 11), (8, 11)], hm=3)
+
+door("door_steel", [(0.09, 0.10, 0.115, 1), (0.22, 0.24, 0.27, 1), (0.50, 0.52, 0.55, 1),
+                    (0.65, 0.04, 0.03, 1)],
+     lambda x, z: (2 if x in (0, 9) and z % 5 == 0 else 1) if edge(x, z) else 0,
+     handle=[(x, 11) for x in range(2, 9)], hm=3)
+
+# Sliding.
+door("door_blast", [(0.055, 0.062, 0.07, 1), (0.85, 0.60, 0.02, 1), (0.012, 0.012, 0.012, 1),
+                    (0.22, 0.23, 0.25, 1)],
+     lambda x, z: (1 + (x + z) // 2 % 2) if 1 <= z <= 4 or 12 <= z <= 15
+     else 3 if z in (7, 19, 23) or (x == 8 and z in (9, 10)) else 0)
+
+door("door_lift", [(0.50, 0.52, 0.55, 1), (0.42, 0.44, 0.47, 1), (0.07, 0.075, 0.085, 1)],
+     lambda x, z: 2 if x == 9 or (x == 7 and 10 <= z <= 13) else x % 2)
+
+door("door_glass", [(0.06, 0.07, 0.085, 1), GLASS, (0.28, 0.30, 0.33, 1)],
+     lambda x, z: 0 if edge(x, z) or z == 12 else 2 if x == 8 and z in (10, 11) else 1)
+
+door("door_paper", [(0.075, 0.035, 0.015, 1), PAPER, (0.015, 0.010, 0.008, 1)],
+     lambda x, z: 0 if x % 3 == 0 or z % 5 == 0 else 2 if x == 8 and z in (11, 12) else 1)
+
+
+def slat(name, colors, paint):
+    """Shutter slat 20x1x2; the game stacks 13 of them."""
+    export(name, {(x, 0, z): paint(x, z) for x in range(20) for z in range(2)}, colors, 20, 1)
+
+
+slat("door_roller", [(0.46, 0.49, 0.52, 1), (0.27, 0.29, 0.32, 1)], lambda x, z: 1 - z)
+slat("door_garage", [(0.36, 0.065, 0.030, 1), (0.22, 0.040, 0.020, 1), (0.29, 0.075, 0.022, 1)],
+     lambda x, z: 2 if (x, z) in ((3, 0), (4, 0), (13, 1), (17, 0)) else 1 - z)
+slat("door_grille", [(0.065, 0.072, 0.082, 1), GLASS],
+     lambda x, z: int(z == 1 and x % 4 in (1, 2)))

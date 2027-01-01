@@ -2,21 +2,23 @@
 //! the player stops and stares; after [`EXCITE_TIME`] it chases them, and catching them is deadly.
 //! Losing sight of the player, it searches the last place it saw them and then returns.
 
-use std::f32::consts::{FRAC_PI_4, TAU};
+use std::f32::consts::TAU;
 
 use avian3d::prelude::*;
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    player::{Crouch, Health, LifeState, Player, PlayerCamera},
+    player::{Crouch, Health, LifeState, Player},
     world::{
         MapCollider,
+        doors::{Door, Panel},
         map::{HyperMap, STAIRS_RISE, SUBHEIGHT_SIZE, TILE_SIZE},
     },
 };
 use path::Place;
 
 mod path;
+mod sight;
 mod spawn;
 #[cfg(test)]
 mod tests;
@@ -25,11 +27,7 @@ mod tests;
 const RADIUS: f32 = 0.25;
 /// Height of the sphere's centre above the floor, in metres.
 const HOVER: f32 = 1.0;
-/// Metres.
-const VIEW_RANGE: f32 = 12.0;
-/// Angle between the facing direction and the edge of the view cone.
-const VIEW_HALF_ANGLE: f32 = FRAC_PI_4;
-/// Seconds of seeing the player before the chase starts.
+/// Seconds of full exposure before the chase starts.
 const EXCITE_TIME: f32 = 2.0;
 /// Seconds an enemy looks around where it lost the player, turning once.
 const SEARCH_TIME: f32 = 4.0;
@@ -69,7 +67,7 @@ struct Enemy {
     at: Place,
     /// Places still ahead, the next one last.
     path: Vec<Place>,
-    /// Seconds the player has been in view. Runs back down while they are not.
+    /// Seconds of full exposure accumulated towards a chase. Decays out of sight.
     seen: f32,
     chase: Option<Chase>,
 }
@@ -84,7 +82,7 @@ struct Chase {
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-enum Mood {
+pub(crate) enum Mood {
     #[default]
     Calm,
     /// Sees the player, or did a moment ago.
@@ -113,13 +111,13 @@ impl Enemy {
         }
     }
 
-    fn notice(&mut self, sees: bool, player_at: Option<Place>, dt: f32) {
-        self.seen = if sees {
-            (self.seen + dt).min(EXCITE_TIME)
+    fn notice(&mut self, exposure: f32, player_at: Option<Place>, dt: f32) {
+        self.seen = if exposure > 0.0 {
+            (self.seen + exposure * dt).min(EXCITE_TIME)
         } else {
             (self.seen - dt).max(0.0)
         };
-        if !sees || (self.chase.is_none() && self.seen < EXCITE_TIME) {
+        if exposure == 0.0 || (self.chase.is_none() && self.seen < EXCITE_TIME) {
             return;
         }
         // Over a gap the player is nowhere; keep chasing to where they left the floor.
@@ -178,7 +176,7 @@ fn hover_point((at, tile): Place) -> Vec3 {
 }
 
 /// Whether no prop, pipe, pole or support is in a sphere's way over this tile. The filter must leave
-/// out the [`MapCollider`]: it never reaches the middle of a tile, and because its mesh is not
+/// out the [`Panel`]s of doors, which enemies open, and the [`MapCollider`]: it never reaches the middle of a tile, and because its mesh is not
 /// closed, points beside it can count as inside.
 fn is_open(spatial: &SpatialQuery, filter: &SpatialQueryFilter, place: Place) -> bool {
     spatial
@@ -201,21 +199,12 @@ fn place_under(map: &HyperMap, point: Vec3) -> Option<Place> {
         .map(|&tile| (at, tile))
 }
 
-fn can_see(
-    spatial: &SpatialQuery,
-    filter: &SpatialQueryFilter,
-    eye: &Transform,
-    target: Vec3,
-) -> bool {
-    let offset = target - eye.translation;
-    let Ok((direction, distance)) = Dir3::new_and_length(offset) else {
-        return true;
-    };
-    distance <= VIEW_RANGE
-        && eye.forward().angle_between(*direction) <= VIEW_HALF_ANGLE
-        && spatial
-            .cast_ray(eye.translation, direction, distance, true, filter)
-            .is_none()
+/// What never closes a tile to an enemy.
+#[derive(SystemParam)]
+struct Passable<'w, 's> {
+    ground: Single<'w, 's, Entity, With<MapCollider>>,
+    panels: Query<'w, 's, Entity, With<Panel>>,
+    doors: Query<'w, 's, &'static mut Door>,
 }
 
 fn act(
@@ -223,24 +212,25 @@ fn act(
     map: Res<HyperMap>,
     spatial: SpatialQuery,
     player: Single<(Entity, &Position, &Crouch, &mut Health), With<Player>>,
-    camera: Single<&GlobalTransform, With<PlayerCamera>>,
-    ground: Single<Entity, With<MapCollider>>,
+    mut passable: Passable,
     mut enemies: Query<(&mut Enemy, &mut Transform, &mut Mood)>,
 ) {
     let dt = time.delta_secs();
     let (player, body, crouch, mut health) = player.into_inner();
     let filter = SpatialQueryFilter::from_excluded_entities([player]);
-    let obstacles = SpatialQueryFilter::from_excluded_entities([player, *ground]);
+    let obstacles = SpatialQueryFilter::from_excluded_entities(
+        passable.panels.iter().chain([player, *passable.ground]),
+    );
     let open = |place| is_open(&spatial, &obstacles, place);
     let find = |from, to, limit| path::find(&map, open, from, to, limit);
     let player_at = place_under(&map, body.0);
-    let half_height = Vec3::Y * crouch.height() / 2.0;
+    let height = crouch.height();
+    let half_height = Vec3::Y * height / 2.0;
 
     for (mut enemy, mut transform, mut mood) in &mut enemies {
-        let sees = [camera.translation(), body.0]
-            .into_iter()
-            .any(|point| can_see(&spatial, &filter, &transform, point));
-        enemy.notice(sees, player_at, dt);
+        let exposure = sight::exposure(&spatial, &filter, &transform, body.0, height);
+        let sees = exposure > 0.0;
+        enemy.notice(exposure, player_at, dt);
         if enemy.path.is_empty() {
             enemy.plan(find);
         }
@@ -248,11 +238,22 @@ fn act(
         let before = transform.translation;
         let excited = enemy.chase.is_some();
         let mut step = dt * if excited { CHASE_SPEED } else { PATROL_SPEED };
+        let mut door_ahead = None;
         // A calm enemy that sees the player stops and stares.
         while (excited || !sees)
             && let Some(&next) = enemy.path.last()
         {
             let point = hover_point(next);
+            let crossed = passable.doors.iter_mut().find(|door| {
+                door.way.height == next.1.height && door.way.crossed_by(enemy.at.0, next.0)
+            });
+            if let Some(mut door) = crossed
+                && !door.is_passable()
+            {
+                door.open();
+                door_ahead = Some(point);
+                break;
+            }
             let distance = transform.translation.distance(point);
             if distance > step {
                 transform.translation = transform.translation.move_towards(point, step);
@@ -267,6 +268,9 @@ fn act(
         let moved = transform.translation - before;
         let ahead = if sees {
             body.0 - transform.translation
+        } else if let Some(point) = door_ahead {
+            // Facing the door while it opens, which is not searching.
+            point - transform.translation
         } else {
             moved
         };

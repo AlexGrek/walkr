@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::prelude::*;
 
-use super::{Player, PlayerCamera};
+use super::{Health, Player, PlayerCamera};
 use crate::input::{GatherInput, PlayerInput};
 
 /// Just short of straight up or down, where yaw would become ambiguous.
@@ -44,8 +44,18 @@ fn update_look_angles(input: Res<PlayerInput>, mut angles: Single<&mut LookAngle
 }
 
 fn rotate_camera(
-    angles: Single<&LookAngles, With<Player>>,
+    time: Res<Time>,
+    player: Single<(&LookAngles, &Health), With<Player>>,
     mut camera: Single<&mut Transform, With<PlayerCamera>>,
 ) {
-    camera.rotation = angles.rotation();
+    let (angles, health) = player.into_inner();
+    // Dizzy sway: roll plus a little yaw and pitch, at incommensurate rates so it never repeats.
+    let (dizzy, t) = (health.dizziness(), time.elapsed_secs());
+    let sway = Quat::from_euler(
+        EulerRot::YXZ,
+        dizzy * 0.05 * (t * 2.3).sin(),
+        dizzy * 0.05 * (t * 3.1).sin(),
+        dizzy * 0.14 * (t * 1.7).sin(),
+    );
+    camera.rotation = angles.rotation() * sway;
 }

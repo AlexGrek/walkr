@@ -1026,7 +1026,7 @@ fn span_clear(map: &HyperMap, pipes: &PipeMap, wire: &Wire) -> bool {
             && (ends.contains(&at)
                 || map.column(at).iter().all(|tile| {
                     let top = tile.height + tile.stairs.map_or(0, |_| STAIRS_RISE);
-                    let clear = if tile.walls.contains(&true) {
+                    let clear = if tile.walls.contains(&true) || map.is_doorway(at, tile.height) {
                         WALL_HEIGHT
                     } else {
                         HEADROOM

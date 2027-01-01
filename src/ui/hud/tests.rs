@@ -2,12 +2,18 @@ use std::time::Duration;
 
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy, window::PrimaryWindow};
 
-use crate::player::{Energy, Health, LifeState, LookAngles, Player, PlayerCamera};
+use crate::{
+    enemies::Mood,
+    player::{Energy, Health, LifeState, LookAngles, Player, PlayerCamera},
+    ui::pause::PauseState,
+    world::map::TILE_SIZE,
+};
 
 use super::{
     HudPlugin,
     panel::{Bar, DEPTH, HudPanel, Part, Segment, fill_color},
     spring::HudPivot,
+    threat::ThreatArrow,
 };
 
 fn app() -> App {
@@ -21,6 +27,7 @@ fn app() -> App {
     .init_asset::<Mesh>()
     .init_asset::<StandardMaterial>()
     .init_state::<LifeState>()
+    .init_state::<PauseState>()
     .add_plugins(HudPlugin)
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / 64.0,
@@ -58,6 +65,55 @@ fn pivot_transform(app: &mut App) -> Transform {
         .query_filtered::<&Transform, With<HudPivot>>()
         .single(app.world())
         .unwrap()
+}
+
+fn threat_arrow(app: &mut App) -> (Visibility, UiTransform) {
+    let (visibility, transform) = app
+        .world_mut()
+        .query_filtered::<(&Visibility, &UiTransform), With<ThreatArrow>>()
+        .single(app.world())
+        .unwrap();
+    (*visibility, *transform)
+}
+
+#[test]
+fn arrow_points_to_nearest_red_enemy_within_five_tiles() {
+    let mut app = app();
+    let range = 5.0 * TILE_SIZE;
+    app.world_mut()
+        .spawn((Mood::Alert, Transform::from_xyz(0.0, 0.0, 1.0)));
+    app.world_mut()
+        .spawn((Mood::Excited, Transform::from_xyz(0.0, 0.0, -range - 0.01)));
+    app.update();
+    assert_eq!(threat_arrow(&mut app).0, Visibility::Hidden);
+
+    app.world_mut()
+        .spawn((Mood::Excited, Transform::from_xyz(-range, 0.0, 0.0)));
+    app.update();
+    let (visibility, left) = threat_arrow(&mut app);
+    assert_eq!(visibility, Visibility::Inherited);
+    assert!((left.rotation * Vec2::NEG_Y).abs_diff_eq(Vec2::NEG_X, 1e-5));
+
+    app.world_mut()
+        .spawn((Mood::Excited, Transform::from_xyz(0.0, 0.0, 2.0)));
+    app.update();
+    let (_, behind) = threat_arrow(&mut app);
+    assert!((behind.rotation * Vec2::NEG_Y).abs_diff_eq(Vec2::Y, 1e-5));
+
+    app.world_mut()
+        .query_filtered::<&mut LookAngles, With<Player>>()
+        .single_mut(app.world_mut())
+        .unwrap()
+        .yaw = std::f32::consts::PI;
+    app.update();
+    let (_, ahead) = threat_arrow(&mut app);
+    assert!((ahead.rotation * Vec2::NEG_Y).abs_diff_eq(Vec2::NEG_Y, 1e-5));
+
+    app.world_mut()
+        .resource_mut::<NextState<PauseState>>()
+        .set(PauseState::Paused);
+    app.update();
+    assert_eq!(threat_arrow(&mut app).0, Visibility::Hidden);
 }
 
 fn segment_state(

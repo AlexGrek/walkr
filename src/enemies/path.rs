@@ -2,7 +2,10 @@
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::{
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+};
 
 use crate::world::map::{DIRECTIONS, HyperMap, STAIRS_RISE, Tile};
 
@@ -14,7 +17,8 @@ pub(super) type Place = (IVec2, Tile);
 
 /// The shortest way from `from` to `to` over floors and stairs, both included.
 /// `open` says whether a tile can be entered; `to` always counts as open, so a target standing on a
-/// blocked tile can still be approached. Gives up after looking at about `limit` tiles.
+/// blocked tile can still be approached. Doors count as open, and the leaves of those that swing as
+/// in the way beside them. Gives up after looking at about `limit` tiles.
 pub(super) fn find(
     map: &HyperMap,
     open: impl Fn(Place) -> bool,
@@ -23,6 +27,12 @@ pub(super) fn find(
     limit: usize,
 ) -> Option<Vec<Place>> {
     let key = |(at, tile): Place| (at, tile.height);
+    let leaves: HashSet<_> = map
+        .doors
+        .iter()
+        .filter(|door| door.swings())
+        .flat_map(|door| door.leaf_steps().map(|(at, step)| (at, door.height, step)))
+        .collect();
     // `open` is costly, so each tile is asked about once.
     let mut asked = HashMap::new();
     let mut enterable = |place: Place| {
@@ -51,7 +61,8 @@ pub(super) fn find(
         }
         let tile = place.1;
         let walk = |(at, tile): Place, step: IVec2| -> Option<Place> {
-            Some((at + step, map.walkable(at, tile, step)?))
+            let next = map.walkable(at, tile, step)?;
+            (!leaves.contains(&(at, tile.height, step))).then_some((at + step, next))
         };
         let straight = DIRECTIONS
             .into_iter()
@@ -97,7 +108,10 @@ fn estimate((at, tile): Place, (to, target): Place) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::map::{Ground, LEVEL};
+    use crate::world::{
+        doors::MODELS,
+        map::{Doorway, Ground, LEVEL},
+    };
 
     const FLOOR: Tile = Tile::flat(Ground::Paving, 0);
 
@@ -188,6 +202,22 @@ mod tests {
             find(&floor(2), open, spot(0, 0), spot(1, 1), usize::MAX),
             around(spot(0, 0))
         );
+    }
+
+    #[test]
+    fn goes_around_the_leaves_of_a_swinging_door() {
+        let mut map = floor(4);
+        let swinging = (0..MODELS.len()).map(|model| Doorway {
+            at: IVec2::new(1, 0),
+            height: 0,
+            side: IVec2::NEG_Y,
+            model,
+        });
+        for door in swinging {
+            map.doors = vec![door];
+            let path = find(&map, |_| true, spot(1, 0), spot(0, 0), usize::MAX).unwrap();
+            assert_eq!(path.len() > 2, door.swings());
+        }
     }
 
     #[test]

@@ -7,10 +7,14 @@ use rand::{SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use avian3d::prelude::*;
 
-use super::{Enemy, RADIUS, SEARCH_LIMIT, VIEW_RANGE, hover_point, is_open, path, path::Place};
+use super::{
+    Enemy, RADIUS, SEARCH_LIMIT, hover_point, is_open, path, path::Place, sight::VIEW_RANGE,
+};
 use crate::world::{
     MapCollider, WorldConfig,
+    doors::Panel,
     map::{HyperMap, TILE_SIZE},
+    parts::{Extra, wants},
 };
 
 const COUNT: usize = 12;
@@ -29,7 +33,11 @@ pub(super) fn plugin(app: &mut App) {
     // After the first physics tick of the world, because patrols avoid what physics knows of.
     app.add_systems(
         FixedLast,
-        spawn_enemies.run_if(resource_exists::<HyperMap>.and_then(run_once)),
+        spawn_enemies.run_if(
+            resource_exists::<HyperMap>
+                .and_then(run_once)
+                .and_then(wants(Extra::Enemies)),
+        ),
     );
 }
 
@@ -70,11 +78,14 @@ fn spawn_enemies(
     map: Res<HyperMap>,
     config: Res<WorldConfig>,
     spatial: SpatialQuery,
-    ground: Single<Entity, With<MapCollider>>,
+    (ground, panels): (
+        Single<Entity, With<MapCollider>>,
+        Query<Entity, With<Panel>>,
+    ),
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let filter = SpatialQueryFilter::from_excluded_entities([*ground]);
+    let filter = SpatialQueryFilter::from_excluded_entities(panels.iter().chain([*ground]));
     let mesh = meshes.add(Sphere::new(RADIUS));
     for patrol in patrols(&map, |place| is_open(&spatial, &filter, place), config.seed) {
         commands.spawn((

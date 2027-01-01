@@ -16,6 +16,13 @@ const LETHAL_FALL_SPEED: f32 = 14.0;
 const REGEN_DELAY: f32 = 4.0;
 /// Health restored per second once regeneration starts.
 const REGEN_RATE: f32 = 20.0;
+/// Seconds that dizziness and the speed penalty last after a damaging fall.
+const DIZZY_SECONDS: f32 = 2.0;
+/// Fall damage that gives full dizziness; lighter falls scale down to `MIN_DIZZY_POWER`.
+const FULL_DIZZY_DAMAGE: f32 = 50.0;
+const MIN_DIZZY_POWER: f32 = 0.2;
+/// Share of walking and sprinting speed lost at full dizziness.
+const DIZZY_SLOWDOWN: f32 = 0.5;
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
@@ -35,6 +42,8 @@ pub struct Health {
     pub current: f32,
     since_damage: f32,
     falling_speed: f32,
+    dizzy_left: f32,
+    dizzy_power: f32,
 }
 
 impl Health {
@@ -42,6 +51,31 @@ impl Health {
 
     pub fn fraction(&self) -> f32 {
         (self.current / Self::MAX).clamp(0.0, 1.0)
+    }
+
+    /// Strength of the dizzy vision, 0 to 1. Fades linearly to zero over [`DIZZY_SECONDS`].
+    pub fn dizziness(&self) -> f32 {
+        self.dizzy_power * self.dizzy_left / DIZZY_SECONDS
+    }
+
+    /// Multiplier on target speed: full penalty for [`DIZZY_SECONDS`], then none.
+    pub fn speed_factor(&self) -> f32 {
+        if self.dizzy_left > 0.0 {
+            1.0 - DIZZY_SLOWDOWN * self.dizzy_power
+        } else {
+            1.0
+        }
+    }
+
+    fn land(&mut self, impact_speed: f32) {
+        let amount = fall_damage(impact_speed);
+        if amount > 0.0 {
+            self.damage(amount);
+            self.dizzy_left = DIZZY_SECONDS;
+            self.dizzy_power = self
+                .dizzy_power
+                .max((amount / FULL_DIZZY_DAMAGE).clamp(MIN_DIZZY_POWER, 1.0));
+        }
     }
 
     pub fn damage(&mut self, amount: f32) {
@@ -58,6 +92,8 @@ impl Default for Health {
             current: Self::MAX,
             since_damage: 0.0,
             falling_speed: 0.0,
+            dizzy_left: 0.0,
+            dizzy_power: 0.0,
         }
     }
 }
@@ -80,7 +116,7 @@ fn track_fall_before_ground(
         let downward = (-velocity.y).max(0.0);
         if downward < health.falling_speed {
             let impact = health.falling_speed - downward;
-            health.damage(fall_damage(impact));
+            health.land(impact);
         }
         health.falling_speed = downward;
     } else {
@@ -99,8 +135,13 @@ fn finish_landing_and_regenerate(
     if gravity.0 == 0.0 && health.falling_speed > 0.0 {
         let post_downward = (-velocity.y).max(0.0);
         let impact = (health.falling_speed - post_downward).max(0.0);
-        health.damage(fall_damage(impact));
+        health.land(impact);
         health.falling_speed = 0.0;
+    }
+
+    health.dizzy_left = (health.dizzy_left - time.delta_secs()).max(0.0);
+    if health.dizzy_left == 0.0 {
+        health.dizzy_power = 0.0;
     }
 
     if health.current <= 0.0 {

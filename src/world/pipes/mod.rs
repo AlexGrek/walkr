@@ -11,6 +11,7 @@ use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
+use super::parts::{Extra, wants};
 use super::{WorldConfig, WorldSetup};
 use crate::core::session::game_start;
 use crate::rendering::fallback::FallbackBox;
@@ -49,10 +50,12 @@ pub struct PipesPlugin;
 impl Plugin for PipesPlugin {
     fn build(&self, app: &mut App) {
         let start = game_start(app);
-        app.add_systems(
+        app.init_resource::<PipeMap>().add_systems(
             start,
             (
-                generate_pipes.in_set(WorldSetup::Pipes),
+                generate_pipes
+                    .in_set(WorldSetup::Pipes)
+                    .run_if(wants(Extra::Pipes)),
                 spawn_pipes.in_set(WorldSetup::Spawn),
             ),
         );

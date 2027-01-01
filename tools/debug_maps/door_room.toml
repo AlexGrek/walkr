@@ -1,0 +1,75 @@
+# A floor with a walled room in front of the player, who spawns at [0, 0] and looks along -y.
+# Play it with: cargo run -- --windowed --map tools/debug_maps/door_room.toml
+#
+# Positions and sizes are in tiles of 0.9 m, heights in subheights (10 to 0.9 m). Sides are "+x", "-x",
+# "+y" and "-y". Later blocks replace earlier ones. `extras` may list "pipes", "power", "props" and
+# "enemies", which the seed then adds as in a city.
+extras = []
+
+[[tiles]]
+at = [-8, -12]
+size = [16, 16]
+ground = "Paving"
+
+# The room, 6 tiles wide and 4 deep, with a glass front.
+[[tiles]]
+at = [-2, -6]
+size = [1, 2]
+ground = "Paving"
+walls = ["-x"]
+material = "Brick"
+
+[[tiles]]
+at = [3, -6]
+size = [1, 2]
+ground = "Paving"
+walls = ["+x"]
+material = "Brick"
+
+[[tiles]]
+at = [-1, -7]
+size = [4, 1]
+ground = "Paving"
+walls = ["-y"]
+material = "Brick"
+
+[[tiles]]
+at = [-2, -7]
+ground = "Paving"
+walls = ["-x", "-y"]
+material = "Brick"
+
+[[tiles]]
+at = [3, -7]
+ground = "Paving"
+walls = ["+x", "-y"]
+material = "Brick"
+
+[[tiles]]
+at = [-2, -4]
+ground = "Paving"
+walls = ["-x", "+y"]
+material = "Glass"
+
+[[tiles]]
+at = [-1, -4]
+ground = "Paving"
+walls = ["+y"]
+material = "Glass"
+
+[[tiles]]
+at = [2, -4]
+ground = "Paving"
+walls = ["+y"]
+material = "Glass"
+
+[[tiles]]
+at = [3, -4]
+ground = "Paving"
+walls = ["+x", "+y"]
+material = "Glass"
+
+[[doors]]
+at = [0, -4]
+side = "+y"
+model = "door_planks"

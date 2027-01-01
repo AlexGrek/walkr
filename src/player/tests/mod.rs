@@ -685,6 +685,37 @@ fn two_level_fall_hurts_and_regenerates_after_delay() {
 }
 
 #[test]
+fn damaging_fall_dizzies_and_slows_for_two_seconds() {
+    let mut app = drop_from(7.2);
+    let state = |app: &mut App| {
+        let h = app
+            .world_mut()
+            .query_filtered::<&Health, With<Player>>()
+            .single(app.world())
+            .unwrap();
+        (h.dizziness(), h.speed_factor())
+    };
+    let (dizzy, factor) = state(&mut app);
+    assert!(dizzy > 0.5 && factor < 0.9, "{dizzy} {factor}");
+    run(&mut app, 64);
+    let (half, factor) = state(&mut app);
+    assert!(half < dizzy * 0.6 && factor < 0.9, "{half} {factor}");
+    run(&mut app, 70);
+    assert_eq!(state(&mut app), (0.0, 1.0));
+}
+
+#[test]
+fn safe_fall_is_not_dizzy() {
+    let mut app = drop_from(3.6);
+    let h = app
+        .world_mut()
+        .query_filtered::<&Health, With<Player>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!((h.dizziness(), h.speed_factor()), (0.0, 1.0));
+}
+
+#[test]
 fn three_level_fall_kills_and_respawn_restores_health() {
     let mut app = drop_from(10.8);
     assert_eq!(life(&app), LifeState::Dead);

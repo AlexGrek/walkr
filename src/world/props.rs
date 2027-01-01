@@ -7,6 +7,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
+use super::parts::{Extra, wants};
 use super::pipes::PipeMap;
 use super::power::PowerMap;
 use super::structure::Structure;
@@ -65,7 +66,12 @@ pub struct PropsPlugin;
 impl Plugin for PropsPlugin {
     fn build(&self, app: &mut App) {
         let start = game_start(app);
-        app.add_systems(start, spawn_props.in_set(WorldSetup::Spawn));
+        app.add_systems(
+            start,
+            spawn_props
+                .in_set(WorldSetup::Spawn)
+                .run_if(wants(Extra::Props)),
+        );
     }
 }
 

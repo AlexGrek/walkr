@@ -5,6 +5,7 @@ mod panel;
 mod spring;
 #[cfg(test)]
 mod tests;
+mod threat;
 
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 
@@ -22,7 +23,9 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(game_start(app), spawn_hud)
+        let start = game_start(app);
+        app.add_plugins(threat::ThreatPlugin)
+            .add_systems(start, spawn_hud)
             .add_systems(OnEnter(LifeState::Respawning), reset_rubber_band)
             .add_systems(OnEnter(LifeState::Alive), reset_rubber_band)
             .add_systems(

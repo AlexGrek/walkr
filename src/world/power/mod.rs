@@ -13,6 +13,7 @@ mod trunks;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
+use super::parts::{Extra, wants};
 use super::pipes::PipeMap;
 use super::{WorldConfig, WorldSetup};
 use crate::core::session::game_start;
@@ -186,21 +187,24 @@ pub struct PowerPlugin;
 impl Plugin for PowerPlugin {
     fn build(&self, app: &mut App) {
         let start = game_start(app);
-        app.add_systems(
-            start,
-            (
-                generate_power.in_set(WorldSetup::Power),
-                spawn::spawn_power.in_set(WorldSetup::Spawn),
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                switch::toggle.run_if(resource_exists::<grid::Grid>),
-                switch::sync.run_if(resource_exists_and_changed::<grid::Grid>),
+        app.init_resource::<PowerMap>()
+            .add_systems(
+                start,
+                (
+                    generate_power
+                        .in_set(WorldSetup::Power)
+                        .run_if(wants(Extra::Power)),
+                    spawn::spawn_power.in_set(WorldSetup::Spawn),
+                ),
             )
-                .chain(),
-        );
+            .add_systems(
+                Update,
+                (
+                    switch::toggle.run_if(resource_exists::<grid::Grid>),
+                    switch::sync.run_if(resource_exists_and_changed::<grid::Grid>),
+                )
+                    .chain(),
+            );
     }
 }
 

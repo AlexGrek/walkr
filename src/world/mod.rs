@@ -1,10 +1,13 @@
 //! The static world: a generated [`HyperMap`], drawn as voxels and walked on as a smooth surface.
 
+pub(crate) mod doors;
 mod faces;
 mod generator;
 pub mod map;
+mod material;
 mod mesh;
 mod mode;
+pub(crate) mod parts;
 pub(crate) mod pipes;
 pub(crate) mod power;
 pub(crate) mod props;
@@ -14,9 +17,10 @@ pub use generator::build;
 #[cfg(test)]
 pub use mesh::collider;
 pub use mode::Mode;
+pub use parts::MapPart;
 
 use avian3d::prelude::*;
-use bevy::prelude::*;
+use bevy::{light::NotShadowCaster, platform::collections::HashMap, prelude::*};
 
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 
@@ -25,7 +29,7 @@ use crate::{
     rendering::palette::CityPalette,
 };
 
-use map::{HyperMap, LEVEL, SUBHEIGHT_SIZE};
+use map::{HyperMap, LEVEL, SUBHEIGHT_SIZE, WallMaterial};
 use structure::Structure;
 
 /// Platform levels between the lowest platform and the death trigger.
@@ -93,18 +97,27 @@ struct Built {
 #[derive(Resource)]
 struct MapParts {
     collider: Collider,
-    chunks: Vec<(IVec2, Mesh)>,
+    chunks: Vec<(IVec2, mesh::ChunkMeshes)>,
 }
 
 #[derive(Resource)]
 struct LoadTask(Task<Built>);
 
-fn build_world(config: &WorldConfig, progress: &LoadProgress) -> Built {
+/// `part` replaces the generated city.
+fn build_world(config: &WorldConfig, part: Option<&MapPart>, progress: &LoadProgress) -> Built {
     let WorldConfig { seed, mode } = *config;
-    let mode_name = mode.name();
-    info!("Map seed {seed}, pass `--seed {seed} --mode {mode_name}` to play it again");
     progress.set_total(1);
-    let (map, structure) = generator::build(seed, mode);
+    let (map, structure) = if let Some(part) = part {
+        info!("Playing a custom map with seed {seed}");
+        let map = part
+            .map()
+            .expect("a custom map is checked when it is loaded");
+        (map, Structure::default())
+    } else {
+        let mode_name = mode.name();
+        info!("Map seed {seed}, pass `--seed {seed} --mode {mode_name}` to play it again");
+        generator::build(seed, mode)
+    };
     let chunks: Vec<_> = map.chunks().collect();
     // Steps: the map, the collider, then each chunk, which take nearly all the time.
     progress.set_total(2 + chunks.len() as u32);
@@ -114,9 +127,9 @@ fn build_world(config: &WorldConfig, progress: &LoadProgress) -> Built {
     let chunks = chunks
         .into_iter()
         .map(|chunk| {
-            let mesh = mesh::chunk_mesh(&map, chunk);
+            let meshes = mesh::chunk_meshes(&map, chunk);
             progress.step();
-            (chunk, mesh)
+            (chunk, meshes)
         })
         .collect();
     Built {
@@ -143,17 +156,19 @@ fn insert(
 }
 
 /// Without phases, as in headless tests, the city is built at once.
-fn generate_map(mut commands: Commands, config: Res<WorldConfig>) {
+fn generate_map(mut commands: Commands, config: Res<WorldConfig>, part: Option<Res<MapPart>>) {
     insert(
         &mut commands,
-        build_world(&config, &LoadProgress::default()),
+        build_world(&config, part.as_deref(), &LoadProgress::default()),
     );
 }
 
-fn start_loading(mut commands: Commands, config: Res<WorldConfig>) {
+fn start_loading(mut commands: Commands, config: Res<WorldConfig>, part: Option<Res<MapPart>>) {
     let (config, progress) = (*config, LoadProgress::default());
+    let part = part.as_deref().cloned();
     let shared = progress.clone();
-    let task = AsyncComputeTaskPool::get().spawn(async move { build_world(&config, &shared) });
+    let task = AsyncComputeTaskPool::get()
+        .spawn(async move { build_world(&config, part.as_ref(), &shared) });
     commands.insert_resource(progress);
     commands.insert_resource(LoadTask(task));
 }
@@ -189,19 +204,27 @@ fn spawn_map(
         Transform::default(),
     ));
 
-    // The tint multiplies the voxel colours already stored in the mesh vertices.
-    let material = materials.add(StandardMaterial {
-        base_color: CityPalette::from_seed(config.seed).surface_tint(),
-        base_color_texture: Some(images.add(faces::voxel_texture())),
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-    for (chunk, mesh) in std::mem::take(&mut parts.chunks) {
-        commands.spawn((
-            Name::new(format!("Chunk {chunk}")),
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(material.clone()),
-        ));
+    let tint = CityPalette::from_seed(config.seed).surface_tint();
+    let surfaces: HashMap<_, _> = WallMaterial::ALL
+        .into_iter()
+        .map(Some)
+        .chain([None])
+        .map(|material| {
+            let surface = material::surface(material, tint, &mut images);
+            (material, materials.add(surface))
+        })
+        .collect();
+    for (chunk, parts) in std::mem::take(&mut parts.chunks) {
+        for (material, mesh) in parts {
+            let mut part = commands.spawn((
+                Name::new(format!("Chunk {chunk} {material:?}")),
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(surfaces[&material].clone()),
+            ));
+            if material == Some(WallMaterial::Glass) {
+                part.insert(NotShadowCaster);
+            }
+        }
     }
     commands.remove_resource::<MapParts>();
 }
