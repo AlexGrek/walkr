@@ -1,6 +1,6 @@
 # walkr repository guidance
 
-walkr is a first-person demo built on Bevy 0.20 and Avian 0.8. The player explores a voxel city at night, with five levels of platforms joined by streets and stairs, floating, hanging off a giant wall or standing on the ground. The startup menu selects a random, typed, or recent seed. Debug runs and `--seed N` start directly. The seed is logged. See [README.md](README.md) for the controls and source layout. Update the controls table and file summary when they change.
+walkr is a first-person demo built on Bevy 0.20 and Avian 0.8. The player explores a voxel city at night, with five levels of platforms joined by streets and stairs, floating, hanging off a giant wall or standing on the ground. The startup menu selects a random, typed, or recent seed. Debug runs and `--seed N` skip the menu but still show the loading screen. The seed is logged. See [README.md](README.md) for the controls and source layout. Update the controls table and file summary when they change.
 
 > **Keep in sync with [CLAUDE.md](CLAUDE.md).** Update shared repository guidance in both files together, adapting tool-specific instructions for each agent.
 
@@ -40,7 +40,7 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-To see or measure the running game, write a temporary script file and pass its path to `--debug-file`. Pass multiple paths to run them in order in the same game. Always add `--windowed` and use `--seed N` for a reproducible city. The steps are in `README.md` under "Debugging". Write screenshots outside the repository or delete them afterwards. Gameplay code must not depend on the `Script` resource in `src/debug/`; only `pause_on_focus_loss` and `capture_cursor` check it, so a debug run neither pauses on focus loss nor takes the cursor. It runs without vsync, so frame times show the real cost.
+To see or measure the running game, write a temporary script file and pass its path to `--debug-file`. Pass multiple paths to run them in order in the same game. Always add `--windowed` and use `--seed N` for a reproducible city. The steps are in `README.md` under "Debugging". Write screenshots outside the repository or delete them afterwards. Scripts start once the city has loaded (`GamePhase::Playing`). Gameplay code must not depend on the `Script` resource in `src/debug/`; only `pause_on_focus_loss` and `capture_cursor` check it, so a debug run neither pauses on focus loss nor takes the cursor. It runs without vsync, so frame times show the real cost.
 
 `cargo run` starts fullscreen. Dependencies build at `opt-level = 3` in the dev profile, so expect a slow first build. On Windows, `.cargo/config.toml` selects `rust-lld`.
 
@@ -50,7 +50,7 @@ Plugins in `src/main.rs` coordinate primarily through the `PlayerInput` resource
 
 ### Startup menu
 
-- `src/ui/main_menu/` selects a seed and persists the seven most recently played distinct seeds in `recent-seeds.txt`. `GamePhase` defers gameplay startup until a world is selected. Debug scripts and direct seeded launches use the normal `Startup` schedule.
+- `src/ui/main_menu/` selects a seed and persists the seven most recently played distinct seeds in `recent-seeds.txt`. `GamePhase` goes `Menu` → `Loading` → `Playing`; `--seed N` and debug scripts skip `Menu`. In `Loading`, `WorldPlugin` builds the map, its collider and chunk meshes on `AsyncComputeTaskPool`, ticking the shared `LoadProgress` per step, and `src/ui/loading_screen.rs` (`LoadingScreenPlugin`) draws its bar. When the task is done, the gameplay plugins start in `OnEnter(GamePhase::Playing)` (`game_start`); pipes, power and props are quick and generate there. Without a `GamePhase` state, as in headless tests, everything builds at once in `Startup`.
 
 ### Input and pause
 
@@ -82,7 +82,7 @@ Plugins in `src/main.rs` coordinate primarily through the `PlayerInput` resource
 - `src/world/map.rs` stores sparse 16×16-tile chunks. Each `IVec2` column maps x to world X and y to world Z and can hold multiple `Tile { ground, height, stairs, walls }` values, at most one per height layer.
 - `TILE_SIZE` and `LAYER_HEIGHT` are both 0.9 m, half the player height. Each tile has 5×5 subtiles. Change the minimum feature width through `SUBTILES`.
 - Heights use integer subheights, with `2 * SUBTILES` per layer. Stairs rise by `STAIRS_RISE`, half a layer. `height` gives the low edge and `stairs` points uphill.
-- Tiles are slabs of thickness `THICKNESS` with open air beneath them. Platform levels sit `LEVEL` subheights apart (four layers, or 3.6 m). `HyperMap::joined` checks whether a neighbor continues the surface; it is geometry only and ignores walls, while the test-only `HyperMap::walkable` also requires that no wall stands between the two tiles.
+- Tiles are slabs of thickness `THICKNESS` with open air beneath them. Platform levels sit `LEVEL` subheights apart (four layers, or 3.6 m). `HyperMap::joined` checks whether a neighbor continues the surface; it is geometry only and ignores walls, while `HyperMap::walkable` also requires that no wall stands between the two tiles.
 - `walls` is `[bool; 4]`, one flag per side in the order of `DIRECTIONS`. Read it with `Tile::has_wall(side)` and add walls with `Tile::walled(side)`. A wall is part of its tile. It fills the outermost row of subtiles on that side (1/5 of the tile, 0.18 m) and rises `WALL_HEIGHT` (three layers, 2.7 m, the headroom the generator guarantees) above the surface in the tile's ground color. On stairs it follows the slope. Walls are part of the chunk meshes and the single map trimesh collider, with no separate entities. Where two walls of one tile meet, `src/world/mesh.rs` mitres them in the collider, so the player does not catch on the corner.
 - `src/world/generator.rs` uses `WorldPlugin::seed` (selected in the startup menu or supplied by the command line) to place squares on 5×5 blocks across five levels and join them with streets. Squares and streets require three layers of headroom in every column. Generation continues until each level has enough squares. The spawn square is at the origin on level 0 at height 0. After the city is built, the generator adds straight runs of 2 to 6 walls at random places and sides on flat tiles of squares and streets, using the same seed, so the street and square layout per seed is unchanged. Each run claims the tiles on both sides plus one more at each end, and no two runs share tiles, so every run can be walked around and every tile stays reachable. The four tiles around spawn stay free. Before the wall runs, the generator sometimes builds rooms on squares (Paving only), from the same seed: rectangles of 4 to 6 tiles a side, walled all round on the room's own outer tiles, with no roof and one doorway 2 tiles wide that is never at a corner. Each room claims its tiles and the full ring of tiles around it, which must all exist, so it can be walked around and entered. Runs and rooms never share tiles.
 - `WorldPlugin` inserts `DeathHeight` ten platform levels below the lowest tile. `src/world/mesh.rs` renders stairs as voxel steps and builds smooth slopes in the collider.
@@ -115,7 +115,15 @@ Plugins in `src/main.rs` coordinate primarily through the `PlayerInput` resource
 
 **Interaction.** `src/interaction/` (`InteractionPlugin`) lets the player use things. An entity with `Interactable` (a prompt and an aim box in its local frame) becomes the `Focus` when the camera ray enters its box within 2.2 m and nothing solid is in front of it. `PlayerInput::interact` (F, gamepad West, the touch Use button shown only while something is in focus) then sends an `Interact` message. Unlike `jump`, it is read in `Update` and cleared in `Last`. The module knows nothing about what it points at: owners read `Interact` and rewrite their prompt. `prompt.rs` draws the crosshair dot and the `[F] …` prompt.
 
+**Enemies.** `src/enemies/` (`EnemiesPlugin`) spawns up to 12 glowing spheres that hover 1 m over floors and stairs, each on a fixed patrol that the seed picks (`spawn.rs`), walked back and forth and never within view range of the spawn point.
+
+- `mod.rs` owns the behaviour, in `FixedUpdate` while `Alive`. An enemy sees the player's eye or body within 12 m and 45 degrees of its facing, if no collider is in the way. `Mood` sets the colour: blue on patrol, amber while it sees the player (it stops and stares), red once it has seen them for 2 seconds and chases. A chase goes to the last place it saw the player; after 4 seconds of looking around there it walks home. Catching the player takes all their `Health`. `OnEnter(LifeState::Respawning)` puts every enemy back at the start of its patrol.
+- `path.rs` is A* over `HyperMap::walkable`, so it goes from level to level by the stairs; diagonals only over open flat tiles. A tile is open if a sphere at hover height touches no collider there other than the map's (`MapCollider`, whose open mesh gives false hits), asked of the physics world during each search, so props, pipes, poles and supports (and later their removal) need no extra bookkeeping. That is also why enemies spawn after the first physics tick.
+- Enemies have no collider. They replan only at tile centres, because turning between two could cut a wall's corner. `SEARCH_LIMIT` caps a chase search, which otherwise takes up to 110 ms in a dev build; a player beyond it is only watched.
+
 ## Tests
+
+For small, isolated changes such as a HUD readout or menu toggle, run only the directly relevant tests, using filters such as `cargo test ui::`. Run the full suite for these changes only when the user explicitly requests it.
 
 Tests run headless. Build an `App` from `MinimalPlugins` plus the plugins under test, then drive it with `app.update()`. If a plugin starts using a resource or message, update the relevant `app()` helpers in `src/ui/pause.rs`, `src/input/touch/tests.rs`, and `src/player/tests/mod.rs`.
 

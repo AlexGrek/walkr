@@ -152,7 +152,6 @@ impl HyperMap {
     }
 
     /// Like [`Self::joined`], but only if no wall stands between the two tiles.
-    #[cfg(test)]
     pub fn walkable(&self, at: IVec2, tile: Tile, step: IVec2) -> Option<Tile> {
         self.joined(at, tile, step)
             .filter(|other| !tile.has_wall(step) && !other.has_wall(-step))

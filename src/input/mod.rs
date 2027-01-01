@@ -42,7 +42,10 @@ impl Plugin for InputPlugin {
                     .run_if(not(resource_exists::<Script>))
                     .run_if(game_is_playing),
             )
-            .add_systems(OnExit(GamePhase::Menu), capture_cursor)
+            .add_systems(
+                OnEnter(GamePhase::Playing),
+                capture_cursor.run_if(not(resource_exists::<Script>)),
+            )
             .add_systems(OnEnter(PauseState::Paused), (release_cursor, clear_input))
             .add_systems(OnEnter(LifeState::Dead), (release_cursor, clear_input))
             .configure_sets(

@@ -18,18 +18,28 @@ pub use mode::Mode;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use crate::{core::session::game_start, rendering::palette::CityPalette};
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+
+use crate::{
+    core::session::{GamePhase, LoadProgress, game_start, has_phases},
+    rendering::palette::CityPalette,
+};
 
 use map::{HyperMap, LEVEL, SUBHEIGHT_SIZE};
+use structure::Structure;
 
 /// Platform levels between the lowest platform and the death trigger.
 const DEATH_DEPTH: i32 = 10;
+
+/// The one collider of the whole map: floors, stairs and walls.
+#[derive(Component)]
+pub struct MapCollider;
 
 /// World height below which a falling player dies.
 #[derive(Resource)]
 pub struct DeathHeight(pub f32);
 
-#[derive(Resource)]
+#[derive(Resource, Clone, Copy)]
 pub struct WorldConfig {
     /// The same seed always builds the same city.
     pub seed: u64,
@@ -59,30 +69,113 @@ impl Plugin for WorldPlugin {
             )
                 .chain(),
         )
-        .add_systems(start, generate_map.in_set(WorldSetup::Map))
         .add_systems(
             start,
             (spawn_map, structure::spawn::spawn_structure).in_set(WorldSetup::Spawn),
         );
+        if has_phases(app) {
+            app.add_systems(OnEnter(GamePhase::Loading), start_loading)
+                .add_systems(Update, finish_loading.run_if(in_state(GamePhase::Loading)));
+        } else {
+            app.add_systems(start, generate_map.in_set(WorldSetup::Map));
+        }
     }
 }
 
-fn generate_map(mut commands: Commands, config: Res<WorldConfig>) {
+/// The map and everything drawn or collided from it, built off the main thread.
+struct Built {
+    map: HyperMap,
+    structure: Structure,
+    parts: MapParts,
+}
+
+/// The collider and chunk meshes of the map, waiting for `spawn_map`.
+#[derive(Resource)]
+struct MapParts {
+    collider: Collider,
+    chunks: Vec<(IVec2, Mesh)>,
+}
+
+#[derive(Resource)]
+struct LoadTask(Task<Built>);
+
+fn build_world(config: &WorldConfig, progress: &LoadProgress) -> Built {
     let WorldConfig { seed, mode } = *config;
     let mode_name = mode.name();
     info!("Map seed {seed}, pass `--seed {seed} --mode {mode_name}` to play it again");
+    progress.set_total(1);
     let (map, structure) = generator::build(seed, mode);
+    let chunks: Vec<_> = map.chunks().collect();
+    // Steps: the map, the collider, then each chunk, which take nearly all the time.
+    progress.set_total(2 + chunks.len() as u32);
+    progress.step();
+    let collider = mesh::collider(&map);
+    progress.step();
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| {
+            let mesh = mesh::chunk_mesh(&map, chunk);
+            progress.step();
+            (chunk, mesh)
+        })
+        .collect();
+    Built {
+        map,
+        structure,
+        parts: MapParts { collider, chunks },
+    }
+}
+
+fn insert(
+    commands: &mut Commands,
+    Built {
+        map,
+        structure,
+        parts,
+    }: Built,
+) {
     let lowest = map.tiles().map(|(_, tile)| tile.height).min().unwrap_or(0);
     let death = (lowest - DEATH_DEPTH * LEVEL) as f32 * SUBHEIGHT_SIZE;
     commands.insert_resource(map);
     commands.insert_resource(structure);
+    commands.insert_resource(parts);
     commands.insert_resource(DeathHeight(death));
+}
+
+/// Without phases, as in headless tests, the city is built at once.
+fn generate_map(mut commands: Commands, config: Res<WorldConfig>) {
+    insert(
+        &mut commands,
+        build_world(&config, &LoadProgress::default()),
+    );
+}
+
+fn start_loading(mut commands: Commands, config: Res<WorldConfig>) {
+    let (config, progress) = (*config, LoadProgress::default());
+    let shared = progress.clone();
+    let task = AsyncComputeTaskPool::get().spawn(async move { build_world(&config, &shared) });
+    commands.insert_resource(progress);
+    commands.insert_resource(LoadTask(task));
+}
+
+/// The rest of the world (pipes, power, props) is quick and builds on entering `Playing`.
+fn finish_loading(
+    mut task: ResMut<LoadTask>,
+    mut next: ResMut<NextState<GamePhase>>,
+    mut commands: Commands,
+) {
+    if let Some(built) = check_ready(&mut task.0) {
+        insert(&mut commands, built);
+        commands.remove_resource::<LoadTask>();
+        commands.remove_resource::<LoadProgress>();
+        next.set(GamePhase::Playing);
+    }
 }
 
 fn spawn_map(
     mut commands: Commands,
     config: Res<WorldConfig>,
-    map: Res<HyperMap>,
+    mut parts: ResMut<MapParts>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -90,8 +183,9 @@ fn spawn_map(
     // One collider for the whole map: chunk seams would trip the player.
     commands.spawn((
         Name::new("Ground"),
+        MapCollider,
         RigidBody::Static,
-        mesh::collider(&map),
+        parts.collider.clone(),
         Transform::default(),
     ));
 
@@ -102,11 +196,12 @@ fn spawn_map(
         perceptual_roughness: 0.95,
         ..default()
     });
-    for chunk in map.chunks() {
+    for (chunk, mesh) in std::mem::take(&mut parts.chunks) {
         commands.spawn((
             Name::new(format!("Chunk {chunk}")),
-            Mesh3d(meshes.add(mesh::chunk_mesh(&map, chunk))),
+            Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material.clone()),
         ));
     }
+    commands.remove_resource::<MapParts>();
 }

@@ -19,7 +19,10 @@ use bevy::{
     time::{TimeSystems, TimeUpdateStrategy},
 };
 
-use crate::player::{LookAngles, Player, PlayerCamera};
+use crate::{
+    core::session::game_is_playing,
+    player::{LookAngles, Player, PlayerCamera},
+};
 
 use self::{
     device::{drop_real_input, send_key, send_touch},
@@ -80,7 +83,11 @@ fn play(app: &mut App, steps: VecDeque<Step>) {
     })
     .add_systems(
         First,
-        run_script.before(TimeSystems).before(PickingSystems::Input),
+        // Frame counts start with the city, however long it takes to build.
+        run_script
+            .run_if(game_is_playing)
+            .before(TimeSystems)
+            .before(PickingSystems::Input),
     );
 }
 

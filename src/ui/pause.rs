@@ -9,6 +9,8 @@ use bevy::{
 
 use crate::{core::session::game_is_playing, debug::Script};
 
+use super::fps::{FpsDisplay, toggle_fps};
+
 const BACKDROP: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
 pub(crate) const BUTTON: Color = Color::srgb(0.15, 0.16, 0.2);
 pub(crate) const BUTTON_FOCUSED: Color = Color::srgb(0.2, 0.4, 0.75);
@@ -18,6 +20,7 @@ pub struct PausePlugin;
 impl Plugin for PausePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<PauseState>()
+            .init_resource::<FpsDisplay>()
             .add_systems(OnEnter(PauseState::Paused), (pause_time, spawn_menu))
             .add_systems(OnExit(PauseState::Paused), (unpause_time, clear_focus))
             .add_systems(
@@ -46,11 +49,12 @@ pub enum PauseState {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MenuAction {
     Resume,
+    ToggleFps,
     Quit,
 }
 
 impl MenuAction {
-    const ALL: [Self; 2] = [Self::Resume, Self::Quit];
+    const ALL: [Self; 3] = [Self::Resume, Self::ToggleFps, Self::Quit];
 }
 
 fn toggle_pause(
@@ -93,7 +97,7 @@ fn clear_focus(mut focus: ResMut<InputFocus>) {
     focus.clear();
 }
 
-fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>) {
+fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>, fps: Res<FpsDisplay>) {
     let menu = commands
         .spawn((
             Name::new("Pause menu"),
@@ -120,13 +124,24 @@ fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>) {
         .id();
 
     for action in MenuAction::ALL {
-        let button = commands
-            .spawn((action, ChildOf(menu), menu_button(&format!("{action:?}"))))
-            .observe(run_menu_action)
-            .observe(focus_hovered_button)
-            .id();
-        if action == MenuAction::Resume {
-            focus.set(button, FocusCause::Navigated);
+        let label = match action {
+            MenuAction::Resume => "Resume",
+            MenuAction::ToggleFps => fps.label(),
+            MenuAction::Quit => "Quit",
+        };
+        let mut button = commands.spawn((action, ChildOf(menu), menu_button(label)));
+        button.observe(focus_hovered_button);
+        match action {
+            MenuAction::Resume => {
+                button.observe(resume);
+                focus.set(button.id(), FocusCause::Navigated);
+            }
+            MenuAction::ToggleFps => {
+                button.observe(toggle_fps);
+            }
+            MenuAction::Quit => {
+                button.observe(quit);
+            }
         }
     }
 }
@@ -148,19 +163,12 @@ pub(crate) fn menu_button(label: &str) -> impl Bundle {
     )
 }
 
-fn run_menu_action(
-    activate: On<Activate>,
-    actions: Query<&MenuAction>,
-    mut next: ResMut<NextState<PauseState>>,
-    mut exit: MessageWriter<AppExit>,
-) -> Result {
-    match actions.get(activate.entity)? {
-        MenuAction::Resume => next.set(PauseState::Running),
-        MenuAction::Quit => {
-            exit.write(AppExit::Success);
-        }
-    }
-    Ok(())
+fn resume(_: On<Activate>, mut next: ResMut<NextState<PauseState>>) {
+    next.set(PauseState::Running);
+}
+
+fn quit(_: On<Activate>, mut exit: MessageWriter<AppExit>) {
+    exit.write(AppExit::Success);
 }
 
 /// Mouse, keyboard and gamepad share one highlight: the focused button.
@@ -323,6 +331,13 @@ mod tests {
     fn gamepad_navigates_to_quit() {
         let mut app = app();
         press_key(&mut app, KeyCode::Escape);
+        press_gamepad(&mut app, GamepadButton::DPadDown);
+        press_gamepad(&mut app, GamepadButton::South);
+        assert_eq!(
+            app.world().resource::<FpsDisplay>().label(),
+            "FPS counter: Off"
+        );
+        assert_paused(&mut app, true);
         press_gamepad(&mut app, GamepadButton::DPadDown);
         press_gamepad(&mut app, GamepadButton::South);
         assert_eq!(app.should_exit(), Some(AppExit::Success));

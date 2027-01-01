@@ -7,7 +7,7 @@ use bevy::{
     picking::hover::Hovered,
     prelude::*,
     text::{EditableText, EditableTextFilter, TextCursorStyle, TextEditChange},
-    ui_widgets::{Activate, TextInput},
+    ui_widgets::{Activate, Button, TextInput},
 };
 
 use crate::{
@@ -15,7 +15,10 @@ use crate::{
     world::{Mode, WorldConfig},
 };
 
-use super::pause::{BUTTON, BUTTON_FOCUSED, menu_button};
+use super::{
+    fps::{FpsDisplay, toggle_fps},
+    pause::{BUTTON, BUTTON_FOCUSED, menu_button},
+};
 use history::SeedHistory;
 
 const MAX_SEED_DIGITS: usize = 20;
@@ -26,7 +29,8 @@ pub(crate) struct MainMenuPlugin {
 
 impl Plugin for MainMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(MenuMode(self.mode))
+        app.init_resource::<FpsDisplay>()
+            .insert_resource(MenuMode(self.mode))
             .insert_resource(SeedHistory::load())
             .add_systems(OnEnter(GamePhase::Menu), spawn)
             .add_systems(OnExit(GamePhase::Menu), clear_focus)
@@ -58,7 +62,10 @@ struct SeedText;
 #[derive(Component)]
 struct SeedError;
 
-fn spawn(mut commands: Commands, history: Res<SeedHistory>) {
+#[derive(Component)]
+struct FpsButton;
+
+fn spawn(mut commands: Commands, history: Res<SeedHistory>, fps: Res<FpsDisplay>) {
     commands.spawn((
         Name::new("Main menu camera"),
         Camera2d,
@@ -135,6 +142,15 @@ fn spawn(mut commands: Commands, history: Res<SeedHistory>) {
     spawn_button(&mut commands, actions, Action::Random, "Random world");
     spawn_button(&mut commands, actions, Action::Entered, "Start with seed");
 
+    commands
+        .spawn((
+            ChildOf(content),
+            FpsButton,
+            Hovered::default(),
+            menu_button(fps.label()),
+        ))
+        .observe(toggle_fps);
+
     if !history.seeds().is_empty() {
         commands.spawn((ChildOf(content), Text::new("Recent seeds")));
         let recent = commands.spawn((ChildOf(content), button_row())).id();
@@ -169,7 +185,7 @@ fn spawn_button(commands: &mut Commands, parent: Entity, action: Action, label: 
         .observe(activate_button);
 }
 
-fn highlight_buttons(mut buttons: Query<(&Hovered, &mut BackgroundColor), With<Action>>) {
+fn highlight_buttons(mut buttons: Query<(&Hovered, &mut BackgroundColor), With<Button>>) {
     for (hovered, mut color) in &mut buttons {
         let background = if hovered.get() {
             BUTTON_FOCUSED
@@ -220,7 +236,7 @@ fn start_world(
     mut next: ResMut<NextState<GamePhase>>,
     mut commands: Commands,
 ) {
-    if matches!(*next, NextState::Pending(GamePhase::Playing)) {
+    if matches!(*next, NextState::Pending(GamePhase::Loading)) {
         return;
     }
     let seed = match start.0 {
@@ -239,7 +255,7 @@ fn start_world(
         seed,
         mode: mode.0.unwrap_or_else(|| Mode::from_seed(seed)),
     });
-    next.set(GamePhase::Playing);
+    next.set(GamePhase::Loading);
 }
 
 #[cfg(test)]
@@ -277,6 +293,11 @@ mod tests {
 
         let world = app.world_mut();
         assert!(!world.contains_resource::<HyperMap>());
+        let mut fps_button = world.query_filtered::<Entity, With<FpsButton>>();
+        let fps_button = fps_button.single(world).unwrap();
+        assert_eq!(world.resource::<FpsDisplay>().label(), "FPS counter: On");
+        world.trigger(Activate { entity: fps_button });
+        assert_eq!(world.resource::<FpsDisplay>().label(), "FPS counter: Off");
         let mut buttons = world.query::<(Entity, &Action)>();
         let entered = buttons
             .iter(world)
@@ -304,6 +325,18 @@ mod tests {
         );
         world.trigger(Activate { entity: recent });
         app.update();
+        assert_eq!(
+            *app.world().resource::<State<GamePhase>>().get(),
+            GamePhase::Loading
+        );
+        // The city builds on another thread.
+        for _ in 0..600 {
+            if *app.world().resource::<State<GamePhase>>().get() == GamePhase::Playing {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.update();
+        }
 
         let world = app.world();
         assert_eq!(

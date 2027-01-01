@@ -1,5 +1,6 @@
 mod core;
 mod debug;
+mod enemies;
 mod input;
 mod interaction;
 mod player;
@@ -72,6 +73,7 @@ fn main() -> AppExit {
         if !debug {
             ui::main_menu::remember_seed(seed);
         }
+        app.insert_state(GamePhase::Loading);
     } else {
         app.insert_state(GamePhase::Menu)
             .add_plugins(ui::main_menu::MainMenuPlugin { mode: map_mode });
@@ -94,6 +96,11 @@ fn main() -> AppExit {
         rendering::palette::CityPalettePlugin,
         rendering::lighting::LightingPlugin,
     ))
-    .add_plugins(interaction::InteractionPlugin)
+    .add_plugins((
+        ui::loading_screen::LoadingScreenPlugin,
+        ui::fps::FpsPlugin,
+        interaction::InteractionPlugin,
+        enemies::EnemiesPlugin,
+    ))
     .run()
 }

@@ -16,7 +16,7 @@ impl Plugin for AwakePlugin {
                 OnEnter(PauseState::Running),
                 stay_awake.run_if(game_is_playing),
             )
-            .add_systems(OnExit(GamePhase::Menu), stay_awake)
+            .add_systems(OnEnter(GamePhase::Playing), stay_awake)
             .add_systems(OnEnter(PauseState::Paused), allow_sleep);
     }
 }
