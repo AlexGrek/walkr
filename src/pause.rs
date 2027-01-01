@@ -7,6 +7,8 @@ use bevy::{
     window::WindowFocused,
 };
 
+use crate::debug::Script;
+
 const BACKDROP: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
 const BUTTON: Color = Color::srgb(0.15, 0.16, 0.2);
 const BUTTON_FOCUSED: Color = Color::srgb(0.2, 0.4, 0.75);
@@ -22,7 +24,8 @@ impl Plugin for PausePlugin {
                 Update,
                 (
                     toggle_pause,
-                    pause_on_focus_loss,
+                    // A debug run must not depend on who has the focus.
+                    pause_on_focus_loss.run_if(not(resource_exists::<Script>)),
                     (navigate_menu, highlight_focused_button)
                         .chain()
                         .run_if(in_state(PauseState::Paused)),

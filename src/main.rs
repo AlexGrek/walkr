@@ -1,4 +1,5 @@
 mod awake;
+mod debug;
 mod input;
 mod lighting;
 mod pause;
@@ -19,6 +20,8 @@ fn main() -> AppExit {
     };
 
     App::new()
+        // First, so that a bad script is reported before anything starts.
+        .add_plugins(debug::DebugPlugin)
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {

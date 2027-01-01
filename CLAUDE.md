@@ -6,6 +6,8 @@ First-person demo on Bevy 0.20 and Avian 0.8 (physics). See `README.md` for the 
 
 > **Keep in sync with [AGENTS.md](AGENTS.md).** Update shared repository guidance in both files together, adapting tool-specific instructions for each agent.
 
+> **Architecture and style decisions belong to the user.** If the user leaves a decision open, ask and wait for their answer before proceeding with work that depends on it, unless they explicitly delegate the decision.
+
 ## Working rules
 
 **Keep code modular.** The feature set will keep growing. A new concern gets its own module and plugin, registered in `src/main.rs`, and talks to the others through shared resources, states and system sets. When a file takes on a second concern, split it into a directory module like `player/`.
@@ -44,7 +46,10 @@ cargo test player::tests::jumps_once_and_lands   # one test
 cargo test pause::                               # one module
 cargo clippy --all-targets
 cargo fmt
+cargo run -- --windowed --debug "wait 60; info; shot out/a.png"
 ```
+
+To see or measure the running game, use a `--debug` script instead of editing `main.rs`. Always add `--windowed`. The steps are in `README.md` under "Debugging". Write screenshots outside the repository or delete them afterwards.
 
 Dependencies build at `opt-level = 3` even in dev, so the first build is slow and later ones are fast. On Windows, `.cargo/config.toml` links with `rust-lld`.
 
@@ -72,6 +77,8 @@ Each concern is a plugin registered in `src/main.rs`. Plugins communicate throug
 - `world/generator.rs` builds a seeded city (`SEED` in `world/mod.rs`): squares on 5x5 blocks and 5 levels, linked by streets. A street or square is only built where every column keeps 3 layers of headroom, and building continues until each level has enough squares. The spawn square is at the origin, level 0, height 0.
 - `WorldPlugin` also inserts `DeathHeight`, 10 platform levels below the lowest tile.
 - `world/mesh.rs` draws stairs as voxel steps with vertex colours, while the trimesh collider makes them smooth slopes. The two differ on purpose.
+
+**Debug runs.** `debug.rs` is inert without `--debug`. Its `run_script` runs in `First`, before time advances, and sends ordinary keyboard and touch messages, so scripted input takes the same path as real input, which it drops. Time is frozen while a screenshot is pending, to keep runs reproducible. Gameplay code must not depend on the `Script` resource; only `pause_on_focus_loss` checks it.
 
 ## Tests
 

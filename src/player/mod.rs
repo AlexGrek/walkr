@@ -9,7 +9,7 @@ mod tests;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use look::LookAngles;
+pub use look::LookAngles;
 use movement::{GroundSensor, MovementSettings};
 
 pub const RADIUS: f32 = 0.4;

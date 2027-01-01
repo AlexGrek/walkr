@@ -4,6 +4,8 @@ walkr is a first-person demo built on Bevy 0.20 and Avian 0.8. The player explor
 
 > **Keep in sync with [CLAUDE.md](CLAUDE.md).** Update shared repository guidance in both files together, adapting tool-specific instructions for each agent.
 
+> **Architecture and style decisions belong to the user.** If the user leaves a decision open, ask and wait for their answer before proceeding with work that depends on it, unless they explicitly delegate the decision.
+
 ## Conversation style
 
 Load and follow the `business-brief` skill at `~/.codex/skills/business-brief/SKILL.md` in every conversation.
@@ -29,12 +31,15 @@ If Graphify is missing, run `uv tool install graphifyy` and then `graphify insta
 ```text
 cargo run
 cargo run -- --windowed
+cargo run -- --windowed --debug "wait 60; info; shot out/a.png"
 cargo test
 cargo test player::tests::jumps_once_and_lands
 cargo test pause::
 cargo clippy --all-targets
 cargo fmt
 ```
+
+To see or measure the running game, use a `--debug` script instead of editing `src/main.rs`, always with `--windowed`. The steps are in `README.md` under "Debugging". Write screenshots outside the repository or delete them afterwards. Gameplay code must not depend on the `Script` resource in `src/debug.rs`.
 
 `cargo run` starts fullscreen. Dependencies build at `opt-level = 3` in the dev profile, so expect a slow first build. On Windows, `.cargo/config.toml` selects `rust-lld`.
 

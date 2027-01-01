@@ -26,5 +26,31 @@ Each concern is a plugin registered in `src/main.rs`.
 - `player/`: the body and camera (`mod.rs`), `look.rs`, `movement.rs` (tuning in `MovementSettings`), `death.rs` (falling and respawn).
 - `world/`: the city. `map.rs` is `HyperMap`, a chunked grid of tiles with heights; `generator.rs` fills it; `mesh.rs` builds the voxel meshes and the collider; `mod.rs` spawns them and holds `SEED`.
 - `lighting.rs`: fixed night lighting and orbiting neon lamps.
+- `debug.rs`: plays a `--debug` script, see below.
 
 `cargo test` runs the player against real physics without a window.
+
+## Debugging
+
+`--debug` plays a script in the real game, then exits:
+
+```
+cargo run -- --windowed --debug "wait 60; info; shot out/a.png; hold KeyW 64; camera 45 32 55 4 -2 4; shot out/b.png"
+```
+
+Steps are separated by `;` and run in order.
+
+| Step | Effect |
+|---|---|
+| `wait FRAMES` | Lets the game run. |
+| `shot PATH.png` | Saves a screenshot, creating directories. Game time stands still meanwhile. |
+| `info` | Prints frame, position, velocity, grounded, yaw and pitch, pause state, entity count and average wall-clock frame time since the last `info`. |
+| `hold KEY FRAMES` | Holds a key, named as in Bevy's `KeyCode`: `KeyW`, `Space`, `Escape`. |
+| `tap X Y` | Touches the window for one frame, at fractions 0..1 of its size from the top left. |
+| `look YAW PITCH` | Turns the player, in degrees. Positive is left and up. |
+| `teleport X Y Z` | Puts the player's centre at a point, at rest. |
+| `camera X Y Z TX TY TZ` | Views from a point towards a target. |
+| `camera player` | Returns to the player's view. |
+
+Every frame advances the game by 1/64 s, so a script always gives the same result. Real keyboard, mouse, touch and gamepad input is ignored, and losing focus does not pause. Pausing takes effect one frame after the key or tap: add `wait 1` before `info`.
+Paths cannot contain spaces. The exit code is nonzero if the script is malformed or a screenshot cannot be saved.
