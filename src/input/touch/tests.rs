@@ -15,6 +15,9 @@ const WINDOW: Vec2 = Vec2::new(1000.0, 500.0);
 const STICK: Vec2 = Vec2::new(150.0, 350.0);
 const LOOK: Vec2 = Vec2::new(600.0, 100.0);
 
+#[derive(Resource, Default)]
+struct Interacted(bool);
+
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -25,6 +28,14 @@ fn app() -> App {
         InputPlugin,
         TouchPlugin,
     ))
+    // `interact` is cleared in `Last`, so the tests read it in between.
+    .init_resource::<Interacted>()
+    .add_systems(
+        Update,
+        |input: Res<PlayerInput>, mut seen: ResMut<Interacted>| {
+            seen.0 = input.interact;
+        },
+    )
     // No fixed tick may run, however slow the machine: it would clear the latched presses.
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
     .add_message::<WindowFocused>()
@@ -178,4 +189,28 @@ fn controls_appear_on_first_touch_and_hide_while_paused() {
         .set(PauseState::Paused);
     app.update();
     assert_eq!(visibility(&mut app), Visibility::Hidden);
+}
+
+#[test]
+fn use_button_interacts_and_shows_only_with_focus() {
+    fn use_visibility(app: &mut App) -> Visibility {
+        let mut query = app.world_mut().query::<(&Role, &Visibility)>();
+        *query
+            .iter(app.world())
+            .find_map(|(role, visibility)| (*role == Role::Use).then_some(visibility))
+            .unwrap()
+    }
+
+    let mut app = app();
+    touch(&mut app, 1, TouchPhase::Started, use_center(WINDOW));
+    app.update();
+    assert!(app.world().resource::<Interacted>().0);
+    assert!(!input(&app).interact, "cleared at the end of the frame");
+    assert!(!input(&app).jump);
+    assert_eq!(use_visibility(&mut app), Visibility::Hidden);
+
+    let entity = app.world_mut().spawn_empty().id();
+    app.world_mut().resource_mut::<Focus>().0 = Some(entity);
+    app.update();
+    assert_eq!(use_visibility(&mut app), Visibility::Inherited);
 }

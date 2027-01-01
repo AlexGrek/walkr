@@ -21,6 +21,7 @@ For example, `cargo run -- --seed 42 --mode wall`. Parts of the map will be dest
 | Look | Mouse | Right stick | Drag anywhere else |
 | Jump (also stands up from a crouch or slide) | Space | South (A / Cross) | Jump button |
 | Crouch (toggle) | C | East (B / Circle) | Crouch button |
+| Use what you look at (switches on boxes, panels, transformers and lights) | F | West (X / Square) | Use button, shown while a prompt is up |
 | Slide | Crouch at 75% of sprint speed or more | Crouch at 75% of sprint speed or more | Crouch at 75% of sprint speed or more |
 | Pause / resume | Esc | Start | Menu button, top right |
 | Menu | Mouse, or arrows and Enter | D-pad and South | Tap |
@@ -47,8 +48,8 @@ Each concern is a plugin registered in `src/main.rs`.
 
 - `input/mod.rs`: devices to `PlayerInput`. Add new actions and bindings here; gameplay never reads devices.
 - `core/settings.rs`: parses `settings.toml` into the `Settings` resource; defaults live in its `Default` impls. Add new user options there.
-- `input/touch/`: on-screen joystick, jump, crouch and menu buttons and drag to look (pushing the joystick far forward sprints); adds to `PlayerInput`. Gesture handling lives in `mod.rs` and the overlay lives in `controls.rs`.
-- `ui/pause.rs`: `PauseState` and the pause menu. Pausing stops virtual time, which halts physics and the lamps.
+- `input/touch/`: on-screen joystick, jump, crouch, use and menu buttons and drag to look (pushing the joystick far forward sprints); adds to `PlayerInput`. Gesture handling lives in `mod.rs` and the overlay lives in `controls.rs`.
+- `ui/pause.rs`: `PauseState` and the pause menu. Pausing stops virtual time, which halts physics.
 - `ui/death_screen.rs`: pixelated blood runs down the screen for a second after death, then a Restart button.
 - `ui/main_menu/` selects a new world and saves recent seeds. City generation starts after selection.
 - `ui/hud/` draws both translucent 3D strips in a single panel on an overlay camera. They have the same full length, and the energy strip is 1.5 pixels thick compared with 4 pixels for health. One spring makes the panel trail fast turns and overshoot slightly before settling. Panel rendering and spring dynamics live in `panel.rs` and `spring.rs`.
@@ -56,12 +57,13 @@ Each concern is a plugin registered in `src/main.rs`.
 - `player/`: the body and camera (`mod.rs`), `look.rs`, `movement.rs` (tuning in `MovementSettings`; walking and sprint inertia), `crouch.rs` (crouching: shorter body, slower walk, vignette), `slide.rs` (sliding out of a fast sprint), `health.rs` (fall damage and delayed regeneration), `energy.rs` (sprint drain), `death.rs` (falling and respawn).
 - `world/`: the city. `map.rs` is `HyperMap`, a chunked grid of tiles with heights and walls (2.7 m high, on the outer fifth of a tile's side); `generator.rs` fills it, sometimes building rooms on squares (paved only, 4 to 6 tiles a side, no roof, one 2-tile doorway away from the corners) and then scattering wall runs, all of which can be walked around; `mesh.rs` builds the voxel meshes and the collider (mitring walls that meet on a tile, so the player does not catch on the corner); `mod.rs` spawns them from the seed selected in the menu or assigned by the command line.
 - `world/mode.rs`: the map modes. `world/structure/`: what holds the city up in the wall and ground modes, as data (`mod.rs`: what rests on what, and the load on it) and as entities (`spawn.rs`: pylons, columns and the giant wall).
-- `world/power/`: the power grid of poles, transformers, boxes and wires. `generator.rs` lays it out, `trunks.rs` brings power in along pylons and columns, `spawn.rs` builds the models, the wire mesh and one shared collider.
+- `world/power/`: the power grid of poles, transformers, boxes and wires. `generator.rs` lays it out, `trunks.rs` brings power in along pylons and columns, `lights.rs` places lamp posts, short lights and ceiling lights, `grid.rs` keeps the live state (switches, intact wires, what is powered), `switch.rs` flips switches on `Interact` and updates lamps, LEDs and prompts, and `spawn.rs` builds the models, lamps, the wire mesh and one shared collider.
+- `interaction/`: aiming at an `Interactable`, the `Focus`, the `Interact` message, and the crosshair and prompt (`prompt.rs`).
 - `world/pipes/`: seeded random 3D pipelines of voxel segments (straight, elbow, open end, single or a stacked pair), mostly overhead, running through wall tops and straight up through platforms, each cell with box colliders. `generator.rs` builds the pure `PipeMap`; the models `pipe*.glb` come from `tools/blender/props.py`.
 - `world/props.rs`: voxel models scattered over the city, chairs, trash cans, toilets, hydrants and (rarely) tables on paved tiles away from walls and doorways, one prop per tile, each with a box collider. Models live in `assets/models/` as `.glb`, built at 10x10 voxels per tile (the map itself is 5x5); `tools/blender/chair.py` and `tools/blender/props.py` (trash can, toilet, hydrant, table and the pipe segments) regenerate them with `blender -b --factory-startup -P tools/blender/<file>.py`.
 - `rendering/fallback.rs`: a model that fails to load is drawn as a red block of its size (put `FallbackBox` next to its `WorldAssetRoot`), and an image that fails to load becomes solid purple under the same handle. Both log an error.
 - `rendering/palette.rs` picks one of six dominant hues from the world seed. The palette colors the sky, distance fog, voxel terrain and large wall panels.
-- `rendering/lighting.rs` uses the palette for ambient light, moonlight and orbiting neon lamps.
+- `rendering/lighting.rs` uses the palette for ambient light and moonlight; all other lights belong to the power grid.
 - `debug/`: loads and plays debug scripts. The runner lives in `mod.rs`, parsing in `steps.rs`, synthetic input in `device.rs`, and screenshot and state reporting in `diagnostics.rs`. See [Debugging](#debugging).
 - `tools/debug_scripts/`: example scripts that can run individually or in sequence.
 

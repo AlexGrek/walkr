@@ -6,8 +6,48 @@ use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
+use bevy::{light::NotShadowCaster, platform::collections::HashMap};
+
+use super::grid::Grid;
+use super::switch::{Bulb, FixtureId, LampLight, Led, Leds};
 use super::{Kind, PowerMap, WIRE_RADIUS, Wire};
-use crate::rendering::fallback::FallbackBox;
+use crate::interaction::Interactable;
+use crate::rendering::{fallback::FallbackBox, palette::CityPalette};
+use crate::world::WorldConfig;
+
+/// Emissive strength of lit bulbs and LEDs.
+const GLOW: f32 = 8.0;
+const LED_SIZE: f32 = 0.045;
+/// Aim boxes are never thinner than this, so thin fixtures stay easy to hit.
+const MIN_AIM_HALF: f32 = 0.12;
+
+/// Colour, brightness (lumens) and reach (metres) of a lamp kind's light. Shadows are off: a
+/// city of them would be far too costly. Lamp posts are the brightest.
+fn lamp_look(kind: Kind, palette: CityPalette) -> (Color, f32, f32) {
+    match kind {
+        Kind::LampPost => (Color::srgb(1.0, 0.72, 0.35), 250_000.0, 8.0),
+        Kind::ShortLight => (palette.neon(0.0), 100_000.0, 6.0),
+        _ => (Color::srgb(0.85, 0.92, 1.0), 60_000.0, 5.0),
+    }
+}
+
+fn glowing(color: Color) -> StandardMaterial {
+    StandardMaterial {
+        base_color: color,
+        emissive: color.to_linear() * GLOW,
+        ..default()
+    }
+}
+
+/// Where a fixture's status LED sits: the front of the shaft at 1.5 m, or the top corner of the
+/// front face.
+fn led_position(kind: Kind, size: Vec3) -> Vec3 {
+    if kind == Kind::TransformerPole {
+        Vec3::new(0.0, 1.5, size.z / 2.0)
+    } else {
+        Vec3::new(size.x / 2.0 - 0.07, size.y - 0.07, size.z / 2.0)
+    }
+}
 
 pub(super) fn spawn_power(
     mut commands: Commands,
@@ -15,31 +55,114 @@ pub(super) fn spawn_power(
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    config: Res<WorldConfig>,
 ) {
+    commands.insert_resource(Grid::new(&power));
+    let dark = Color::srgb(0.04, 0.04, 0.05);
+    let led_mesh = meshes.add(Cuboid::from_length(LED_SIZE));
+    let dark_material = materials.add(StandardMaterial {
+        base_color: dark,
+        ..default()
+    });
+    let leds = [
+        dark_material.clone(),
+        materials.add(glowing(Color::srgb(0.1, 1.0, 0.3))),
+        materials.add(glowing(Color::srgb(1.0, 0.1, 0.05))),
+    ];
+    commands.insert_resource(Leds(leds.clone()));
+    // Meshes and materials are made once per lamp kind and shared by all its fixtures.
+    let palette = CityPalette::from_seed(config.seed);
+    let lamps: HashMap<Kind, _> = Kind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let lamp = kind.spec().lamp?;
+            let (color, ..) = lamp_look(kind, palette);
+            Some((
+                kind,
+                (
+                    meshes.add(Cuboid::from_size(lamp.size)),
+                    materials.add(glowing(color)),
+                ),
+            ))
+        })
+        .collect();
     let models = Kind::ALL.map(|k| {
         assets.load(GltfAssetLabel::Scene(0).from_asset(format!("models/{}.glb", k.spec().model)))
     });
     // One static body and one compound for the whole grid, like the map: no collider entities
     // per fixture, and the compound's own tree keeps queries local.
     let mut shapes = Vec::new();
-    for fixture in &power.fixtures {
+    for (id, fixture) in power.fixtures.iter().enumerate() {
         let spec = fixture.kind.spec();
         let size = spec.size;
         // shortcut: one box per fixture, so a transformer can (above head height) has no collider;
-        // add one if jumping through it shows.
-        shapes.push((
-            fixture.transform.transform_point(Vec3::Y * size.y / 2.0),
-            fixture.transform.rotation,
-            Collider::cuboid(size.x, size.y, size.z),
-        ));
+        // add one if jumping through it shows. Ceiling lights hang above head height too.
+        if fixture.kind != Kind::CeilingLight {
+            shapes.push((
+                fixture.transform.transform_point(Vec3::Y * size.y / 2.0),
+                fixture.transform.rotation,
+                Collider::cuboid(size.x, size.y, size.z),
+            ));
+        }
         // `Kind::ALL` lists the kinds in declaration order.
         let model = models[fixture.kind as usize].clone();
-        commands.spawn((
+        let mut entity = commands.spawn((
             Name::new(spec.name),
             fixture.transform,
             Visibility::default(),
+            FixtureId(id),
             children![(WorldAssetRoot(model), FallbackBox(size))],
         ));
+        if fixture.kind != Kind::Pole {
+            // The prompt is filled in by `switch::sync`.
+            entity.insert(Interactable {
+                prompt: String::new(),
+                centre: Vec3::Y * size.y / 2.0,
+                half_size: (size / 2.0).max(Vec3::splat(MIN_AIM_HALF)),
+            });
+        }
+        if let (Some(lamp), Some((mesh, lit))) = (spec.lamp, lamps.get(&fixture.kind)) {
+            let (color, intensity, range) = lamp_look(fixture.kind, palette);
+            entity.with_children(|parent| {
+                parent.spawn((
+                    Name::new("Bulb"),
+                    Transform::from_translation(lamp.centre),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(dark_material.clone()),
+                    NotShadowCaster,
+                    Bulb {
+                        fixture: id,
+                        lit: lit.clone(),
+                        dark: dark_material.clone(),
+                    },
+                ));
+                parent.spawn((
+                    Name::new("Lamp light"),
+                    Transform::from_translation(lamp.centre),
+                    PointLight {
+                        color,
+                        intensity,
+                        range,
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                    LampLight(id),
+                ));
+            });
+        }
+        if matches!(
+            fixture.kind,
+            Kind::Box | Kind::Panel | Kind::TransformerPole | Kind::TransformerPad
+        ) {
+            entity.with_child((
+                Name::new("Status LED"),
+                Transform::from_translation(led_position(fixture.kind, size)),
+                Mesh3d(led_mesh.clone()),
+                MeshMaterial3d(leds[0].clone()),
+                NotShadowCaster,
+                Led(id),
+            ));
+        }
     }
     for wire in &power.wires {
         let points = samples(wire, COLLIDER_SEGMENTS);

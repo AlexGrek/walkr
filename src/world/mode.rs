@@ -5,8 +5,6 @@ use std::str::FromStr;
 use bevy::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use super::map::{LEVEL, SUBHEIGHT_SIZE, TILE_SIZE};
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     /// The whole city floats in the air.
@@ -43,18 +41,6 @@ impl Mode {
             Mode::Wall => (IVec3::new(-3, 0, -2), IVec3::new(3, 2, 2)),
             Mode::Ground => (IVec3::new(-2, -2, 0), IVec3::new(2, 2, 4)),
         }
-    }
-
-    /// World position of the middle of the city.
-    pub fn centre(self) -> Vec3 {
-        let (low, high) = self.blocks();
-        let middle = (low + high).as_vec3() / 2.0;
-        let block = super::generator::BLOCK as f32 * TILE_SIZE;
-        Vec3::new(
-            middle.x * block,
-            middle.z * LEVEL as f32 * SUBHEIGHT_SIZE,
-            middle.y * block,
-        )
     }
 }
 

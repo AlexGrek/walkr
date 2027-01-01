@@ -24,6 +24,8 @@ pub struct Trunks {
     pub wires: Vec<Wire>,
     /// Indices of the poles fed from below; each needs a riser.
     pub fed: Vec<usize>,
+    /// Where the trunks that feed something come in; a trunk with no branch lays no wire.
+    pub feeds: Vec<Vec3>,
 }
 
 /// `taken` are the poles that something else feeds already.
@@ -127,6 +129,9 @@ pub fn lay(
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         let cuts = stops.windows(2).map(|ends| straight(ends[0].1, ends[1].1));
         trunks.wires.extend(solid(cuts));
+        if stops.len() > 1 {
+            trunks.feeds.push(source);
+        }
     }
     trunks
 }

@@ -1,10 +1,13 @@
-//! The power grid: transformers, street poles, electrical boxes on walls and the wires between
-//! them, laid out by a seeded generator as a real network. Every wire belongs to a tree rooted at a
-//! transformer, and every fixture in it is fed. Fixtures are static bodies with a glb model and box
-//! colliders; all wires are one mesh and one compound collider.
+//! The power grid: transformers, street poles, electrical boxes on walls, the wires between them
+//! and the lights they feed, laid out by a seeded generator as a real network. `Grid` holds its live
+//! state: switches, intact wires and what that leaves powered. Fixtures and wires share one mesh
+//! for the wires and one compound collider.
 
 mod generator;
+mod grid;
+mod lights;
 mod spawn;
+mod switch;
 mod trunks;
 
 use bevy::platform::collections::HashSet;
@@ -29,6 +32,12 @@ pub enum Kind {
     TransformerPole,
     /// A transformer block on open paving; the root of a tree, fed to a pole underground.
     TransformerPad,
+    /// A street pole with a lamp on an arm; cabled in the pole line like a pole.
+    LampPost,
+    /// A short lamp on open paving, with no wire: lit while a box on its area is live.
+    ShortLight,
+    /// A lamp under a slab, with no wire: lit while a box on that slab's area is live.
+    CeilingLight,
 }
 
 pub struct Spec {
@@ -38,15 +47,26 @@ pub struct Spec {
     /// Width (local x), height and depth (local z) of the collider box, in metres. For poles this
     /// is the shaft only; the origin is at the bottom centre.
     pub size: Vec3,
+    /// The glowing part, for lights. Drawn by Bevy, not the model, so it can go dark.
+    pub lamp: Option<Lamp>,
+}
+
+/// A bulb in a fixture's local frame; the light source sits at its centre.
+pub struct Lamp {
+    pub centre: Vec3,
+    pub size: Vec3,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Box,
         Kind::Panel,
         Kind::Pole,
         Kind::TransformerPole,
         Kind::TransformerPad,
+        Kind::LampPost,
+        Kind::ShortLight,
+        Kind::CeilingLight,
     ];
 
     pub const fn spec(self) -> Spec {
@@ -55,26 +75,61 @@ impl Kind {
                 name: "Electrical box",
                 model: "electric_box",
                 size: Vec3::new(0.36, 0.45, 0.18),
+                lamp: None,
             },
             Kind::Panel => Spec {
                 name: "Electrical panel",
                 model: "electric_panel",
                 size: Vec3::new(0.54, 0.81, 0.18),
+                lamp: None,
             },
             Kind::Pole => Spec {
                 name: "Pole",
                 model: "pole",
                 size: Vec3::new(0.18, 2.52, 0.18),
+                lamp: None,
             },
             Kind::TransformerPole => Spec {
                 name: "Transformer pole",
                 model: "pole_transformer",
                 size: Vec3::new(0.18, 2.52, 0.18),
+                lamp: None,
             },
             Kind::TransformerPad => Spec {
                 name: "Transformer",
                 model: "transformer_pad",
                 size: Vec3::new(0.72, 0.9, 0.54),
+                lamp: None,
+            },
+            // The pole's shaft, crossarm and anchors, plus an arm inwards at 2.16 m.
+            Kind::LampPost => Spec {
+                name: "Lamp post",
+                model: "lamp_post",
+                size: Vec3::new(0.18, 2.52, 0.18),
+                lamp: Some(Lamp {
+                    centre: Vec3::new(0.0, 2.055, 0.63),
+                    size: Vec3::new(0.3, 0.03, 0.3),
+                }),
+            },
+            // A shaft with a cap; the bulb is the gap between them.
+            Kind::ShortLight => Spec {
+                name: "Short light",
+                model: "light_short",
+                size: Vec3::new(0.18, 1.08, 0.18),
+                lamp: Some(Lamp {
+                    centre: Vec3::new(0.0, 0.945, 0.0),
+                    size: Vec3::new(0.2, 0.09, 0.2),
+                }),
+            },
+            // The origin is the bottom of the housing, whose top touches the slab.
+            Kind::CeilingLight => Spec {
+                name: "Ceiling light",
+                model: "light_ceiling",
+                size: Vec3::new(0.45, 0.09, 0.18),
+                lamp: Some(Lamp {
+                    centre: Vec3::new(0.0, -0.01, 0.0),
+                    size: Vec3::new(0.36, 0.02, 0.12),
+                }),
             },
         }
     }
@@ -86,7 +141,7 @@ pub const POLE_ANCHORS: [Vec3; 2] = [Vec3::new(0.0, 2.52, 0.315), Vec3::new(0.0,
 /// Wire thickness (half a voxel), in metres.
 pub const WIRE_RADIUS: f32 = 0.0225;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fixture {
     pub kind: Kind,
     /// The tile it stands on, or whose wall holds it.
@@ -95,6 +150,10 @@ pub struct Fixture {
     pub height: i32,
     /// The model's origin (bottom centre) in world space; local +z is the model's front.
     pub transform: Transform,
+    /// World points where wires end on it, all joined inside it. Wires join where their ends meet.
+    pub terminals: Vec<Vec3>,
+    /// The flat area that boxes and panels feed, and that short and ceiling lights draw from.
+    pub area: Option<u32>,
 }
 
 /// One wire between two world points, hanging `sag` metres below the chord at its middle.
@@ -118,6 +177,8 @@ pub struct PowerMap {
     pub wires: Vec<Wire>,
     /// Tile columns that props must leave alone.
     pub claimed: HashSet<IVec2>,
+    /// Where trunk cables bring power in from outside; always live.
+    pub feeds: Vec<Vec3>,
 }
 
 pub struct PowerPlugin;
@@ -131,6 +192,14 @@ impl Plugin for PowerPlugin {
                 generate_power.in_set(WorldSetup::Power),
                 spawn::spawn_power.in_set(WorldSetup::Spawn),
             ),
+        )
+        .add_systems(
+            Update,
+            (
+                switch::toggle.run_if(resource_exists::<grid::Grid>),
+                switch::sync.run_if(resource_exists_and_changed::<grid::Grid>),
+            )
+                .chain(),
         );
     }
 }

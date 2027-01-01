@@ -57,7 +57,8 @@ impl Plugin for InputPlugin {
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
             )
             .add_systems(RunFixedMainLoop, gather_input.in_set(GatherInput))
-            .add_systems(FixedLast, clear_pressed_actions);
+            .add_systems(FixedLast, clear_pressed_actions)
+            .add_systems(Last, clear_interact);
     }
 }
 
@@ -77,6 +78,9 @@ pub struct PlayerInput {
     pub crouch: bool,
     /// Held, like `movement`. Gameplay asks [`PlayerInput::sprinting`].
     pub sprint: bool,
+    /// Use what the player is looking at. Read in `Update`, so it lives until the end of the frame
+    /// (cleared in `Last`), not until a fixed tick like `jump`.
+    pub interact: bool,
 }
 
 impl PlayerInput {
@@ -120,6 +124,7 @@ pub fn gather_input(
     let mut look = mouse_motion.delta * Vec2::new(1.0, -1.0) * MOUSE_SENSITIVITY;
     let mut jump = keys.just_pressed(KeyCode::Space);
     let mut crouch = keys.just_pressed(KeyCode::KeyC);
+    let mut interact = keys.just_pressed(KeyCode::KeyF);
     let hold_to_sprint = settings.sprint == SprintMode::Hold;
     let mut toggle_sprint = !hold_to_sprint && keys.just_pressed(KeyCode::ShiftLeft);
 
@@ -129,6 +134,7 @@ pub fn gather_input(
         jump |= gamepad.just_pressed(GamepadButton::South);
         // B toggles crouching, as in Dishonored.
         crouch |= gamepad.just_pressed(GamepadButton::East);
+        interact |= gamepad.just_pressed(GamepadButton::West);
         // A stick is awkward to hold down, so its click always toggles.
         toggle_sprint |= gamepad.just_pressed(GamepadButton::LeftThumb);
     }
@@ -140,6 +146,11 @@ pub fn gather_input(
     input.sprint = *sprint_on || (hold_to_sprint && keys.pressed(KeyCode::ShiftLeft));
     input.jump |= jump;
     input.crouch |= crouch;
+    input.interact |= interact;
+}
+
+pub(crate) fn clear_interact(mut input: ResMut<PlayerInput>) {
+    input.interact = false;
 }
 
 fn clear_pressed_actions(mut input: ResMut<PlayerInput>) {
@@ -257,6 +268,25 @@ mod tests {
             let toggled = sprints(SprintMode::Toggle, &[&[KeyW, ShiftLeft], end, &[KeyW]]);
             assert_eq!(toggled, [true, false, false]);
         }
+    }
+
+    #[test]
+    fn f_and_west_interact() {
+        let mut world = world();
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyF);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().interact);
+        world.run_system_once(clear_interact).unwrap();
+        assert!(!world.resource::<PlayerInput>().interact);
+
+        world.resource_mut::<ButtonInput<KeyCode>>().clear();
+        let mut gamepad = Gamepad::default();
+        gamepad.digital_mut().press(GamepadButton::West);
+        world.spawn(gamepad);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().interact);
     }
 
     #[test]

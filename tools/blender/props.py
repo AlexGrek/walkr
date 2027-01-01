@@ -172,7 +172,7 @@ box(vox, YELLOW, (4,), (0,), (2,))
 export("electric_panel", vox, POWER_COLORS, 6, 2)
 
 
-def pole(name, transformer):
+def pole(name, transformer, lamp=False):
     """Shaft 2x2x26, crossarm 2x8 at z=26 (y -3..4 around the shaft), insulators at z=27.
     Origin: bottom centre of the shaft. The can sits on the +Z side (voxel y -4..-1)."""
     vox = {}
@@ -182,11 +182,28 @@ def pole(name, transformer):
     if transformer:
         box(vox, CAN, range(-1, 3), range(-4, 0), range(21, 25))
         box(vox, LID, range(-1, 3), range(-4, 0), (25,))
+    if lamp:  # dark arm toward +Z at z=24 and a 4x4 lamp head under its end; Bevy draws the bulb
+        box(vox, LID, range(2), range(-7, 0), (24,))
+        box(vox, LID, range(-1, 3), range(-8, -4), (23,))
     export(name, vox, POWER_COLORS, 2, 2, origin=(1, 1, 0))
 
 
 pole("pole", False)
 pole("pole_transformer", True)
+pole("lamp_post", False, lamp=True)
+
+# Bollard 1.08 m: 4x4 base, 2x2 shaft z1..9, gap at z=10 (glowing band drawn by Bevy), cap at z=11.
+vox = {}
+box(vox, LID, range(-1, 3), range(-1, 3), (0,))
+box(vox, CAN, range(2), range(2), range(1, 10))
+box(vox, LID, range(2), range(2), (11,))
+export("light_short", vox, POWER_COLORS, 2, 2, origin=(1, 1, 0))
+
+# Ceiling light housing 5x2x1 (top against the ceiling; Bevy draws the glowing strip under it).
+vox = {}
+box(vox, CAN, range(5), range(2), (0,))
+box(vox, LID, (0, 4), range(2), (0,))
+export("light_ceiling", vox, POWER_COLORS, 5, 2)
 
 # Transformer pad 8x6x10: seam and hazard on the front, vent rows on both sides.
 vox = {}

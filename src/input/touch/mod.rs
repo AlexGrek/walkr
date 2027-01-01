@@ -6,6 +6,7 @@ use bevy::{input::touch::Touch, prelude::*, window::PrimaryWindow};
 use crate::{
     core::session::game_start,
     input::{GatherInput, PlayerInput, gather_input},
+    interaction::Focus,
     ui::pause::PauseState,
 };
 
@@ -22,6 +23,7 @@ const STICK_ZONE: Vec2 = Vec2::new(0.4, 0.6);
 const JUMP_RADIUS: f32 = 50.0;
 const CROUCH_RADIUS: f32 = 40.0;
 const MENU_RADIUS: f32 = 35.0;
+const USE_RADIUS: f32 = 35.0;
 /// Gap between the window edges and the idle controls.
 const MARGIN: f32 = 50.0;
 /// Radians per pixel of finger motion.
@@ -31,7 +33,9 @@ pub struct TouchPlugin;
 
 impl Plugin for TouchPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(game_start(app), spawn_controls)
+        let start = game_start(app);
+        app.init_resource::<Focus>()
+            .add_systems(start, spawn_controls)
             .add_systems(
                 RunFixedMainLoop,
                 gather_touch.in_set(GatherInput).after(gather_input),
@@ -45,6 +49,7 @@ enum Role {
     Stick,
     Jump,
     Crouch,
+    Use,
     Menu,
     Look,
 }
@@ -55,6 +60,8 @@ fn role(touch: &Touch, window: Vec2) -> Role {
         Role::Jump
     } else if start.distance(crouch_center(window)) <= CROUCH_RADIUS {
         Role::Crouch
+    } else if start.distance(use_center(window)) <= USE_RADIUS {
+        Role::Use
     } else if start.distance(menu_center(window)) <= MENU_RADIUS {
         Role::Menu
     } else if start.x < window.x * STICK_ZONE.x && start.y > window.y * (1.0 - STICK_ZONE.y) {
@@ -72,6 +79,12 @@ fn jump_center(window: Vec2) -> Vec2 {
 fn crouch_center(window: Vec2) -> Vec2 {
     let jump = jump_center(window);
     Vec2::new(jump.x - JUMP_RADIUS - MARGIN / 2.0 - CROUCH_RADIUS, jump.y)
+}
+
+/// Above the jump button, in the same column.
+fn use_center(window: Vec2) -> Vec2 {
+    let jump = jump_center(window);
+    Vec2::new(jump.x, jump.y - JUMP_RADIUS - MARGIN / 2.0 - USE_RADIUS)
 }
 
 fn menu_center(window: Vec2) -> Vec2 {
@@ -124,6 +137,10 @@ fn gather_touch(
     input.crouch |= touches
         .iter_just_pressed()
         .any(|touch| role(touch, window) == Role::Crouch);
+
+    input.interact |= touches
+        .iter_just_pressed()
+        .any(|touch| role(touch, window) == Role::Use);
 
     if touches
         .iter_just_pressed()

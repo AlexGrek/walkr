@@ -1,6 +1,7 @@
 mod core;
 mod debug;
 mod input;
+mod interaction;
 mod player;
 mod rendering;
 mod ui;
@@ -88,5 +89,6 @@ fn main() -> AppExit {
         rendering::palette::CityPalettePlugin,
         rendering::lighting::LightingPlugin,
     ))
+    .add_plugins(interaction::InteractionPlugin)
     .run()
 }

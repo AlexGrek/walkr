@@ -1,10 +1,10 @@
 use bevy::{prelude::*, window::PrimaryWindow};
 
-use crate::{player::LifeState, ui::pause::PauseState};
+use crate::{interaction::Focus, player::LifeState, ui::pause::PauseState};
 
 use super::{
-    CROUCH_RADIUS, JUMP_RADIUS, MARGIN, MENU_RADIUS, Role, STICK_RADIUS, knob_offset, role,
-    stick_touch,
+    CROUCH_RADIUS, JUMP_RADIUS, MARGIN, MENU_RADIUS, Role, STICK_RADIUS, USE_RADIUS, knob_offset,
+    role, stick_touch,
 };
 
 const KNOB_RADIUS: f32 = 30.0;
@@ -74,6 +74,16 @@ pub(super) fn spawn_controls(mut commands: Commands) {
                 children![Text::new("Crouch")],
             ),
             (
+                Role::Use,
+                Node {
+                    right: px(MARGIN + JUMP_RADIUS - USE_RADIUS),
+                    bottom: px(MARGIN * 1.5 + JUMP_RADIUS * 2.0),
+                    ..circle(USE_RADIUS)
+                },
+                BackgroundColor(IDLE_COLOR),
+                children![Text::new("Use")],
+            ),
+            (
                 Node {
                     right: px(MARGIN),
                     top: px(MARGIN),
@@ -108,7 +118,8 @@ pub(super) fn update_controls(
     window: Single<&Window, With<PrimaryWindow>>,
     mut base: Single<&mut Node, (With<StickBase>, Without<StickKnob>)>,
     mut knob: Single<&mut Node, With<StickKnob>>,
-    mut buttons: Query<(&Role, &mut BackgroundColor)>,
+    mut buttons: Query<(&Role, &mut BackgroundColor, &mut Visibility), Without<TouchControls>>,
+    focus: Res<Focus>,
 ) {
     let window = window.size();
     let (center, offset) = match stick_touch(&touches, window) {
@@ -123,7 +134,15 @@ pub(super) fn update_controls(
     knob.left = px(STICK_RADIUS - KNOB_RADIUS + offset.x);
     knob.top = px(STICK_RADIUS - KNOB_RADIUS + offset.y);
 
-    for (button, mut color) in &mut buttons {
+    for (button, mut color, mut visibility) in &mut buttons {
+        // The Use button only shows while there is something to use.
+        if *button == Role::Use {
+            visibility.set_if_neq(if focus.0.is_some() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
         let held = touches.iter().any(|touch| role(touch, window) == *button);
         color.set_if_neq(BackgroundColor(if held {
             ACTIVE_COLOR

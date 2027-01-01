@@ -11,8 +11,8 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::SliceRandom};
 
-use super::trunks;
 use super::{Fixture, Kind, POLE_ANCHORS, PowerMap, WIRE_RADIUS, Wire};
+use super::{lights, trunks};
 use crate::world::map::{
     DIRECTIONS, HyperMap, LAYER_HEIGHT, STAIRS_RISE, SUBHEIGHT_SIZE, SUBHEIGHTS, SUBTILE_SIZE,
     THICKNESS, TILE_SIZE, Tile, WALL_HEIGHT,
@@ -59,7 +59,7 @@ const DROP_REACH: f32 = POLE_SPACING as f32 * TILE_SIZE;
 const POLE_SAG: f32 = 0.04;
 const SPAN_SAG: f32 = 0.06;
 /// Space above a surface that free cables keep out of: the player's height, as pipes use.
-const HEADROOM: i32 = 2 * SUBHEIGHTS;
+pub(super) const HEADROOM: i32 = 2 * SUBHEIGHTS;
 /// Tiles around spawn that stay free of fixtures.
 const SPAWN_CLEARANCE: i32 = 2;
 
@@ -71,6 +71,7 @@ pub fn generate(map: &HyperMap, structure: &Structure, pipes: &PipeMap, seed: u6
 
     let bare_pipes = pipes;
     let pipes = &obstacles(structure, pipes, &tiles);
+    let areas = lights::areas(map, &tiles);
     let mut poles = place_poles(&mut rng, map, pipes, &tiles);
     let pads = place_pads(&mut rng, map, pipes, &tiles, &poles);
     let mut faces = wall_faces(map, &tiles);
@@ -93,8 +94,12 @@ pub fn generate(map: &HyperMap, structure: &Structure, pipes: &PipeMap, seed: u6
     let mut chosen = forest(&mut rng, &nodes, &edges, roots);
     prune(&mut chosen, &edges, &nodes);
 
-    let mut power = assemble(&poles, &pads, &fed, &faces, &boxes, &edges, &chosen, &nodes);
+    let mut power = assemble(
+        &poles, &pads, &fed, &faces, &boxes, &edges, &chosen, &nodes, &areas,
+    );
     power.wires.extend(trunks.wires);
+    power.feeds = trunks.feeds;
+    lights::place(&mut power, map, pipes, &tiles, &areas, seed);
     power
 }
 
@@ -224,7 +229,7 @@ struct Pad {
 }
 
 /// A flat tile with no wall on it or around it, outside spawn.
-fn open(map: &HyperMap, at: IVec2, tile: Tile) -> bool {
+pub(super) fn open(map: &HyperMap, at: IVec2, tile: Tile) -> bool {
     tile.stairs.is_none()
         && !near_wall(map, at, tile.height)
         && at.abs().max_element() > SPAWN_CLEARANCE
@@ -863,14 +868,20 @@ fn assemble(
     edges: &[Edge],
     chosen: &[bool],
     nodes: &Nodes,
+    areas: &lights::Areas,
 ) -> PowerMap {
     let mut power = PowerMap::default();
     let mut used = vec![false; nodes.len()];
     let mut cuts = vec![Vec::new(); faces.len()];
+    // The box end of each box's tap, the one link a box has.
+    let mut taps = vec![None; boxes.len()];
     for (edge, _) in edges.iter().zip(chosen).filter(|(_, c)| **c) {
         power.wires.extend(&edge.wires);
         for end in edge.ends {
             used[end] = true;
+        }
+        if let Some(i) = edge.ends[1].checked_sub(nodes.wall_box(0)) {
+            taps[i] = Some(edge.wires[0].to);
         }
         for &(face, along) in &edge.taps {
             cuts[face].push(along);
@@ -893,6 +904,8 @@ fn assemble(
             at: pole.at,
             height: pole.height,
             transform: pole.transform(),
+            terminals: [pole.anchors().as_slice(), &[pole.riser().to]].concat(),
+            area: None,
         });
         power.claimed.insert(pole.at);
     }
@@ -903,21 +916,25 @@ fn assemble(
             height: pad.height,
             transform: Transform::from_translation(world(centre(pad.at), pad.height))
                 .with_rotation(Quat::from_rotation_y(pad.turn as f32 * FRAC_PI_2)),
+            // It feeds its pole's riser underground.
+            terminals: vec![poles[pad.pole].riser().from],
+            area: None,
         });
         power.claimed.extend(ring(pad.at));
     }
     for (i, wall_box) in boxes.iter().enumerate() {
-        if !used[nodes.wall_box(i)] {
-            continue;
-        }
+        let Some(tap) = taps[i] else { continue };
         let face = &faces[wall_box.face];
+        let front = face.front(wall_box.at);
         power.fixtures.push(Fixture {
             kind: wall_box.kind,
             at: wall_box.at,
             height: face.floor,
             transform: wall_box.transform(face),
+            terminals: vec![tap],
+            area: areas.get(&(front, face.floor)).copied(),
         });
-        power.claimed.insert(face.front(wall_box.at));
+        power.claimed.insert(front);
     }
 
     // Each face's wire runs the length of the wall, cut where the links join it, so that every
@@ -945,7 +962,7 @@ pub(super) fn centre(at: IVec2) -> Vec2 {
 }
 
 /// A world point over map coordinates `xz`, `height` subheights up.
-fn world(xz: Vec2, height: i32) -> Vec3 {
+pub(super) fn world(xz: Vec2, height: i32) -> Vec3 {
     Vec3::new(xz.x, height as f32 * SUBHEIGHT_SIZE, xz.y)
 }
 
@@ -954,12 +971,12 @@ fn facing(dir: IVec2) -> Quat {
     Quat::from_rotation_y((dir.x as f32).atan2(dir.y as f32))
 }
 
-fn column(point: Vec3) -> IVec2 {
+pub(super) fn column(point: Vec3) -> IVec2 {
     (point.xz() / TILE_SIZE).floor().as_ivec2()
 }
 
 /// Whether a pipe cell in a column overlaps `low..high` subheights.
-fn pipe_in(pipes: &PipeMap, at: IVec2, low: i32, high: i32) -> bool {
+pub(super) fn pipe_in(pipes: &PipeMap, at: IVec2, low: i32, high: i32) -> bool {
     (low.div_euclid(SUBHEIGHTS)..=(high - 1).div_euclid(SUBHEIGHTS))
         .any(|layer| pipes.0.contains_key(&at.extend(layer)))
 }
@@ -1066,7 +1083,15 @@ mod tests {
     }
 
     fn is_pole(fixture: &Fixture) -> bool {
-        matches!(fixture.kind, Kind::Pole | Kind::TransformerPole)
+        matches!(
+            fixture.kind,
+            Kind::Pole | Kind::TransformerPole | Kind::LampPost
+        )
+    }
+
+    /// Short and ceiling lights have no wire; they draw from a box on their area.
+    fn wired(fixture: &Fixture) -> bool {
+        !matches!(fixture.kind, Kind::ShortLight | Kind::CeilingLight)
     }
 
     fn front(fixture: &Fixture) -> IVec2 {
@@ -1141,7 +1166,7 @@ mod tests {
                 let (a, b) = (end(wire.from, &mut sets), end(wire.to, &mut sets));
                 sets.join(a, b);
                 wire_ends.push(a);
-                for (i, fixture) in fixtures.iter().enumerate() {
+                for (i, fixture) in fixtures.iter().enumerate().filter(|(_, f)| wired(f)) {
                     for (node, point) in [(a, wire.from), (b, wire.to)] {
                         if touches(fixture, point) {
                             sets.join(i, node);
@@ -1204,7 +1229,7 @@ mod tests {
                 .map(|i| sets.find(i))
                 .chain(outside)
                 .collect();
-            for (i, fixture) in fixtures.iter().enumerate() {
+            for (i, fixture) in fixtures.iter().enumerate().filter(|(_, f)| wired(f)) {
                 let set = sets.find(i);
                 assert!(roots.contains(&set), "seed {seed}: unfed {fixture:?}");
             }
@@ -1297,7 +1322,9 @@ mod tests {
                         "seed {seed}: {next} around {pad:?}"
                     );
                     assert!(!pipe_in(&pipes, next, h - THICKNESS, h + HEADROOM));
-                    let here = |f: &&Fixture| (f.height - h).abs() < LEVEL;
+                    // A ceiling light hangs under the pad's slab, not beside the pad.
+                    let here =
+                        |f: &&Fixture| (f.height - h).abs() < LEVEL && f.kind != Kind::CeilingLight;
                     assert!(
                         !power
                             .fixtures
@@ -1374,6 +1401,140 @@ mod tests {
                     let cell = column(point).extend((point.y / LAYER_HEIGHT).floor() as i32);
                     assert!(!pipes.0.contains_key(&cell), "seed {seed}: {wire:?}");
                 }
+            }
+        }
+    }
+
+    /// Wire ends, terminals and feeds that meet to the millimetre are one junction, as in `Grid`.
+    fn junction(point: Vec3) -> IVec3 {
+        (point * 1000.0).round().as_ivec3()
+    }
+
+    #[test]
+    fn wires_and_terminals_meet() {
+        for seed in SEEDS {
+            let (_, _, power) = city(seed);
+            let mut sets = Sets(Vec::new());
+            let mut ids: HashMap<IVec3, usize> = HashMap::new();
+            let mut id = |point: Vec3, sets: &mut Sets| {
+                *ids.entry(junction(point)).or_insert_with(|| sets.add())
+            };
+            let mut ends = Vec::new();
+            for wire in &power.wires {
+                let (a, b) = (id(wire.from, &mut sets), id(wire.to, &mut sets));
+                sets.join(a, b);
+                ends.extend([a, b]);
+            }
+            let mut degree = vec![0; sets.0.len()];
+            for &end in &ends {
+                degree[end] += 1;
+            }
+            let mut fixed = HashSet::new();
+            let mut live = Vec::new();
+            for fixture in &power.fixtures {
+                assert_eq!(
+                    fixture.terminals.is_empty(),
+                    !wired(fixture),
+                    "seed {seed}: {fixture:?}"
+                );
+                let terminals: Vec<usize> = (fixture.terminals.iter())
+                    .map(|&point| id(point, &mut sets))
+                    .collect();
+                for pair in terminals.windows(2) {
+                    sets.join(pair[0], pair[1]);
+                }
+                if matches!(fixture.kind, Kind::TransformerPole | Kind::TransformerPad) {
+                    live.extend(&terminals);
+                }
+                fixed.extend(terminals);
+            }
+            for &feed in &power.feeds {
+                let feed = id(feed, &mut sets);
+                live.push(feed);
+                fixed.insert(feed);
+            }
+
+            let met = |end: usize| degree[end] > 1 || fixed.contains(&end);
+            for (wire, pair) in power.wires.iter().zip(ends.chunks(2)) {
+                for (point, end, other) in
+                    [(wire.from, pair[0], pair[1]), (wire.to, pair[1], pair[0])]
+                {
+                    // A wall's wire runs on past its last joint to the end of the wall.
+                    let stub = wire.from.y == wire.to.y && met(other);
+                    assert!(
+                        met(end) || stub,
+                        "seed {seed}: loose end {point} of {wire:?}"
+                    );
+                }
+            }
+            let live: HashSet<usize> = live.into_iter().map(|i| sets.find(i)).collect();
+            for (wire, pair) in power.wires.iter().zip(ends.chunks(2)) {
+                let set = sets.find(pair[0]);
+                assert!(live.contains(&set), "seed {seed}: dead {wire:?}");
+            }
+            for fixture in power.fixtures.iter().filter(|f| wired(f)) {
+                let terminal = id(fixture.terminals[0], &mut sets);
+                let set = sets.find(terminal);
+                assert!(live.contains(&set), "seed {seed}: dead {fixture:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lights_draw_from_a_box() {
+        for seed in SEEDS {
+            let (map, pipes, power) = city(seed);
+            let (_, structure) = crate::world::build(seed, mode(seed));
+            let mut tiles: Vec<_> = map.tiles().collect();
+            tiles.sort_by_key(|(at, tile)| (at.x, at.y, tile.height));
+            let obstacles = obstacles(&structure, &pipes, &tiles);
+            let areas = lights::areas(&map, &tiles);
+            let fed: HashSet<u32> = (power.fixtures.iter())
+                .filter(|f| matches!(f.kind, Kind::Box | Kind::Panel))
+                .filter_map(|f| f.area)
+                .collect();
+            for light in power.fixtures.iter().filter(|f| !wired(f)) {
+                let (at, h) = (light.at, light.height);
+                assert!(light.area.is_some_and(|area| fed.contains(&area)));
+                assert_eq!(light.area, areas.get(&(at, h)).copied(), "seed {seed}");
+                let tile = *map.column(at).iter().find(|t| t.height == h).unwrap();
+                let origin = light.transform.translation;
+                if light.kind == Kind::ShortLight {
+                    assert!(open(&map, at, tile) && power.claimed.contains(&at));
+                    assert!(origin.distance(world(centre(at), h)) < 1e-4);
+                    assert!(
+                        !pipe_in(&obstacles, at, h, h + 14),
+                        "seed {seed}: {light:?}"
+                    );
+                    continue;
+                }
+                let under = tile.height - tile.thickness;
+                let top = under as f32 * SUBHEIGHT_SIZE;
+                assert!((origin.y + light.kind.spec().size.y - top).abs() < 1e-4);
+                assert!(origin.xz().distance(centre(at)) < 1e-4);
+                let lit = map
+                    .column(at)
+                    .iter()
+                    .any(|t| t.height + t.stairs.map_or(0, |_| STAIRS_RISE) + HEADROOM < under);
+                assert!(lit, "seed {seed}: {light:?}");
+                assert!(
+                    !pipe_in(&obstacles, at, under - 1, under),
+                    "seed {seed}: {light:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn areas_stay_within_a_block() {
+        for seed in SEEDS {
+            let (map, _, _) = city(seed);
+            let mut tiles: Vec<_> = map.tiles().collect();
+            tiles.sort_by_key(|(at, tile)| (at.x, at.y, tile.height));
+            let mut blocks = HashMap::new();
+            for (&(at, _), &area) in &lights::areas(&map, &tiles) {
+                let block = lights::block(at);
+                assert_eq!(*blocks.entry(area).or_insert(block), block, "seed {seed}");
             }
         }
     }
