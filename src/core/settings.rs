@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn the_shipped_file_holds_the_defaults() {
-        let shipped = include_str!("../settings.toml");
+        let shipped = include_str!("../../settings.toml");
         assert_eq!(toml::from_str(shipped), Ok(Settings::default()));
         assert_eq!(toml::from_str(""), Ok(Settings::default()));
     }

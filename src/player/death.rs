@@ -2,12 +2,13 @@ use avian3d::interpolation::TransformEasingSystems;
 use bevy::prelude::*;
 
 use super::{Health, Player, initial_state};
-use crate::world::DeathHeight;
+use crate::{core::session::game_is_playing, world::DeathHeight};
 
 pub(super) fn plugin(app: &mut App) {
     app.init_state::<LifeState>().add_systems(
         FixedFirst,
         die_or_respawn
+            .run_if(game_is_playing)
             // Interpolation of this tick then starts at the spawn point, not in the void.
             .after(TransformEasingSystems::Reset)
             .before(TransformEasingSystems::UpdateStart),

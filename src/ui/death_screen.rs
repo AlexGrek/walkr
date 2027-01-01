@@ -9,8 +9,8 @@ use bevy::{
 use rand::RngExt;
 
 use crate::{
-    pause::{BUTTON, BUTTON_FOCUSED, PauseState, menu_button},
     player::LifeState,
+    ui::pause::{BUTTON, BUTTON_FOCUSED, PauseState, menu_button},
 };
 
 const COLUMNS: usize = 48;

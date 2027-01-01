@@ -1,14 +1,14 @@
 //! Geometry of a [`HyperMap`]: voxel meshes to look at and a smooth trimesh to walk on.
 
 use super::map::{
-    Ground, HyperMap, SUBHEIGHT_SIZE, SUBTILE_SIZE, SUBTILES, THICKNESS, TILE_SIZE, Tile,
+    DIRECTIONS, Ground, HyperMap, SUBHEIGHT_SIZE, SUBTILE_SIZE, SUBTILES, TILE_SIZE, Tile,
+    WALL_HEIGHT,
 };
 use avian3d::prelude::*;
 use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
-const DIRECTIONS: [IVec2; 4] = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y];
 /// Corners of a cell, counter-clockwise seen from above.
 const CORNERS: [IVec2; 4] = [IVec2::ZERO, IVec2::Y, IVec2::ONE, IVec2::X];
 
@@ -88,8 +88,7 @@ pub fn chunk_mesh(map: &HyperMap, chunk: IVec2) -> Mesh {
 
 fn block(voxels: &mut Voxels, map: &HyperMap, at: IVec2, tile: Tile, subtile: IVec2) {
     let column = at * SUBTILES + subtile;
-    let height = tile.subtile_height(subtile);
-    let floor = height - THICKNESS;
+    let (floor, height) = tile.subtile_span(subtile);
     let corner = |offset, height: i32| point(column + offset, SUBTILE_SIZE, height as f32);
     voxels.quad(
         CORNERS.map(|offset| corner(offset, height)),
@@ -107,21 +106,24 @@ fn block(voxels: &mut Voxels, map: &HyperMap, at: IVec2, tile: Tile, subtile: IV
         let inside = next.cmpge(IVec2::ZERO).all() && next.cmplt(IVec2::splat(SUBTILES)).all();
         let own = [tile];
         let neighbours = if inside { &own } else { map.column(at + d) };
-        let tops = || {
+        let spans = || {
             neighbours
                 .iter()
-                .map(|other| other.subtile_height(next.rem_euclid(IVec2::splat(SUBTILES))))
+                .map(|other| other.subtile_span(next.rem_euclid(IVec2::splat(SUBTILES))))
         };
         let [left, right] = edge(d);
         let mut top = height;
         while top > floor {
-            if let Some(cover) = tops().find(|&other| other >= top && other - THICKNESS < top) {
-                top = cover - THICKNESS;
+            if let Some((low, _)) = spans().find(|&(low, high)| high >= top && low < top) {
+                top = low;
                 continue;
             }
             // One cube face at most, and not past the top of a lower neighbour.
             let cube = ((top - 1).div_euclid(2) * 2).max(floor);
-            let bottom = tops().filter(|&other| other < top).fold(cube, i32::max);
+            let bottom = spans()
+                .map(|(_, high)| high)
+                .filter(|&high| high < top)
+                .fold(cube, i32::max);
             voxels.quad(
                 [
                     corner(left, bottom),
@@ -161,21 +163,90 @@ fn surface(map: &HyperMap) -> Surface {
         };
         surface.quad(CORNERS.map(|c| corner(c, 0)));
         let [a, b, c, d] = CORNERS;
-        surface.quad([d, c, b, a].map(|c| corner(c, THICKNESS)));
+        surface.quad([d, c, b, a].map(|c| corner(c, tile.thickness)));
         for d in DIRECTIONS {
             // A partly covered side stays whole: what is hidden inside the neighbour is harmless.
-            if map.joined(at, tile, d).is_none() {
+            // A thinner neighbour covers only the top, down to its own underside.
+            let covered = map.joined(at, tile, d).map_or(0, |next| next.thickness);
+            if covered < tile.thickness {
                 let [left, right] = edge(d);
                 surface.quad([
-                    corner(left, THICKNESS),
-                    corner(right, THICKNESS),
-                    corner(right, 0),
-                    corner(left, 0),
+                    corner(left, tile.thickness),
+                    corner(right, tile.thickness),
+                    corner(right, covered),
+                    corner(left, covered),
                 ]);
+            }
+            if tile.has_wall(d) {
+                wall(&mut surface, map, at, tile, d);
             }
         }
     }
     surface
+}
+
+/// The wall on side `d` of a tile, open at the bottom, where it stands on the tile.
+fn wall(surface: &mut Surface, map: &HyperMap, at: IVec2, tile: Tile, d: IVec2) {
+    let [left, right] = edge(d);
+    let outer = |corner, height: i32| point(at + corner, TILE_SIZE, height as f32);
+    let inset = Vec3::new(d.x as f32, 0.0, d.y as f32) * SUBTILE_SIZE;
+    // Mitred where another wall of the tile meets this one, so no edge is left inside a flat face.
+    let inner = |corner: IVec2, height| {
+        let end = if corner == left {
+            left - right
+        } else {
+            right - left
+        };
+        let mitre = if tile.has_wall(end) { end } else { IVec2::ZERO };
+        outer(corner, height)
+            - inset
+            - Vec3::new(mitre.x as f32, 0.0, mitre.y as f32) * SUBTILE_SIZE
+    };
+    let top = |corner| tile.corner_height(corner) + WALL_HEIGHT;
+    // On stairs the foot is sunk into the slab.
+    let base = tile.height;
+    let (left_top, right_top) = (top(left), top(right));
+    surface.quad([
+        outer(left, base),
+        outer(right, base),
+        outer(right, right_top),
+        outer(left, left_top),
+    ]);
+    surface.quad([
+        inner(right, base),
+        inner(left, base),
+        inner(left, left_top),
+        inner(right, right_top),
+    ]);
+    surface.quad([
+        outer(left, left_top),
+        outer(right, right_top),
+        inner(right, right_top),
+        inner(left, left_top),
+    ]);
+    // No ends inside a longer wall or a corner: they would be seams for the player to catch on.
+    let ends = |step| {
+        !tile.has_wall(step)
+            && map
+                .joined(at, tile, step)
+                .is_none_or(|next| !next.has_wall(d))
+    };
+    if ends(left - right) {
+        surface.quad([
+            inner(left, base),
+            outer(left, base),
+            outer(left, left_top),
+            inner(left, left_top),
+        ]);
+    }
+    if ends(right - left) {
+        surface.quad([
+            outer(right, base),
+            inner(right, base),
+            inner(right, right_top),
+            outer(right, right_top),
+        ]);
+    }
 }
 
 /// One trimesh for the whole map, with stairs as smooth slopes.
@@ -187,7 +258,7 @@ pub fn collider(map: &HyperMap) -> Collider {
 
 #[cfg(test)]
 mod tests {
-    use super::super::map::{LEVEL, STAIRS_RISE};
+    use super::super::map::{LEVEL, STAIRS_RISE, THICKNESS};
     use super::*;
 
     fn stairs(up: IVec2, height: i32) -> Tile {
@@ -276,12 +347,67 @@ mod tests {
     }
 
     #[test]
+    fn walls_are_closed_voxel_blocks() {
+        for side in DIRECTIONS {
+            let mut map = HyperMap::default();
+            map.set(IVec2::ZERO, Tile::flat(Ground::Dirt, 0).walled(side));
+            let quads = assert_normals_match(&chunk_mesh(&map, IVec2::ZERO));
+            let slab = 2 * SUBTILES * SUBTILES + 4 * SUBTILES * (THICKNESS + 1) / 2;
+            // Around the wall, one cube face per two subheights.
+            let wall = 2 * (SUBTILES + 1) * WALL_HEIGHT / 2;
+            assert_eq!(quads as i32, slab + wall, "{side}");
+        }
+    }
+
+    #[test]
+    fn walls_are_solid_from_every_side() {
+        for side in DIRECTIONS {
+            let along = side.perp();
+            for ground in [
+                Tile::flat(Ground::Dirt, 0),
+                stairs(along, 0),
+                stairs(side, 0),
+            ] {
+                let mut map = HyperMap::default();
+                map.set(IVec2::ZERO, ground.walled(side));
+                let collider = collider(&map);
+                // The middle of the wall, as a fraction of the tile.
+                let centre = Vec2::splat(0.5) + side.as_vec2() * 0.4;
+                let centre = Vec3::new(centre.x, 1.5, centre.y) * TILE_SIZE;
+                for (from, half) in [(side, 0.1), (-side, 0.1), (along, 0.5), (-along, 0.5)] {
+                    let from = Vec3::new(from.x as f32, 0.0, from.y as f32);
+                    let (distance, normal) = collider
+                        .cast_ray(
+                            Vec3::ZERO,
+                            Quat::IDENTITY,
+                            centre + from * 5.0,
+                            -from,
+                            9.0,
+                            true,
+                        )
+                        .expect("ray should hit the wall");
+                    assert!((distance - (5.0 - half * TILE_SIZE)).abs() < 1e-4);
+                    assert!(normal.dot(from) > 0.99, "{side} {from}: {normal}");
+                }
+                let above = (centre / TILE_SIZE).xz();
+                let (y, normal) = hit(&collider, above.x, above.y);
+                assert!(y >= WALL_HEIGHT as f32 * SUBHEIGHT_SIZE - 1e-4 && normal.y > 0.8);
+            }
+        }
+    }
+
+    #[test]
     fn stairs_between_platforms_enclose_their_volume() {
         for up in DIRECTIONS {
             let mut map = HyperMap::default();
             map.set(-up, Tile::flat(Ground::Dirt, 0));
             map.set(IVec2::ZERO, stairs(up, 0));
-            map.set(up, Tile::flat(Ground::Dirt, STAIRS_RISE));
+            // Solid down to the ground, like the foot of a stairway on the ground platform.
+            let thick = Tile {
+                thickness: 4 * THICKNESS,
+                ..Tile::flat(Ground::Dirt, STAIRS_RISE)
+            };
+            map.set(up, thick);
             let surface = surface(&map);
             // Only a closed surface facing outwards everywhere gives the exact volume.
             let volume: f32 = surface
@@ -292,7 +418,7 @@ mod tests {
                     a.dot(b.cross(c)) / 6.0
                 })
                 .sum();
-            let expected = 3.0 * THICKNESS as f32 * SUBHEIGHT_SIZE * TILE_SIZE * TILE_SIZE;
+            let expected = 6.0 * THICKNESS as f32 * SUBHEIGHT_SIZE * TILE_SIZE * TILE_SIZE;
             assert!((volume - expected).abs() < 1e-3, "{volume} {expected}");
         }
     }

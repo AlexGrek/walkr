@@ -4,14 +4,19 @@
 use bevy::prelude::*;
 use keepawake::KeepAwake;
 
-use crate::pause::PauseState;
+use super::session::{GamePhase, game_is_playing};
+use crate::ui::pause::PauseState;
 
 pub struct AwakePlugin;
 
 impl Plugin for AwakePlugin {
     fn build(&self, app: &mut App) {
         app.init_non_send::<AwakeLock>()
-            .add_systems(OnEnter(PauseState::Running), stay_awake)
+            .add_systems(
+                OnEnter(PauseState::Running),
+                stay_awake.run_if(game_is_playing),
+            )
+            .add_systems(OnExit(GamePhase::Menu), stay_awake)
             .add_systems(OnEnter(PauseState::Paused), allow_sleep);
     }
 }

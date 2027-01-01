@@ -2,7 +2,17 @@
 
 First-person demo on Bevy 0.20 and Avian 0.8. Start it with `cargo run`. It opens fullscreen; `cargo run -- --windowed` opens it in a window.
 
-You walk a voxel cyberpunk city where it is always night: floating platforms on five levels, joined by streets and stairs. Falling off drops you to a lower platform — hard landings cost health, which regenerates after a few safe seconds — or to your death and a respawn at the start. The city is generated from a random seed on every run, and the log prints it; `cargo run -- --seed 42` builds the same city every time.
+You walk a voxel cyberpunk city where it is always night: platforms on five levels, joined by streets and stairs, with short runs of wall scattered over them and now and then a roofless room with a doorway on a square. Falling off drops you to a lower platform — hard landings cost health, which regenerates after a few safe seconds — or to your death and a respawn at the start. Choose Random world, type a seed and press Enter, or pick one of the seven most recent seeds when walkr opens. The history is saved locally in `recent-seeds.txt`. The log prints the seed, and `cargo run -- --seed 42` launches it directly. Debug scripts launch directly as well. Each seed also sets the dominant color of the city.
+
+The city comes in three modes. The seed picks one, unless `--mode` sets it:
+
+| `--mode` | City |
+|---|---|
+| `floating` | Everything floats in the air. |
+| `wall` | Hangs off an endless wall on horizontal pylons, which you can walk on and which carry power cables. |
+| `ground` | Stands on a large ground platform, on pillars, columns and lattice masts. |
+
+For example, `cargo run -- --seed 42 --mode wall`. Parts of the map will be destructible in the future; they are not yet.
 
 | Action | Keyboard / mouse | Gamepad | Touch |
 |---|---|---|---|
@@ -19,6 +29,8 @@ You walk a voxel cyberpunk city where it is always night: floating platforms on 
 The mouse is captured while playing and released while paused. Losing window focus also pauses.
 The touch controls appear on the first touch.
 
+The top-left HUD shows health above energy. The health fill shifts from cyan through amber to red as health drops. Sprinting spends 10 percentage points of energy per second. Energy starts full on spawn and respawn. Its fill is white at full, yellow at low levels and orange near empty.
+
 ## Settings
 
 Options live in `settings.toml` in the repository root, next to `assets/` (beside the executable in a shipped build). It is read once at startup. A missing file or key means the default. A malformed file or an unknown key logs an error, and all defaults are used.
@@ -33,19 +45,24 @@ The gamepad stick click always toggles.
 
 Each concern is a plugin registered in `src/main.rs`.
 
-- `input.rs`: devices to `PlayerInput`. Add new actions and bindings here; gameplay never reads devices.
-- `settings.rs`: parses `settings.toml` into the `Settings` resource; defaults live in its `Default` impls. Add new user options there.
-- `touch.rs`: on-screen joystick, jump, crouch and menu buttons and drag to look (pushing the joystick far forward sprints); adds to `PlayerInput`.
-- `pause.rs`: `PauseState` and the pause menu. Pausing stops virtual time, which halts physics and the lamps.
-- `death_screen.rs`: pixelated blood runs down the screen for a second after death, then a Restart button.
-- `health_bar.rs`: thin, translucent 3D health bar in the top-left corner. Its fill shifts from cyan through amber to red as health drops, and a spring makes it trail fast turns.
-- `awake.rs`: blocks display and system sleep while playing, not while paused.
-- `player/`: the body and camera (`mod.rs`), `look.rs`, `movement.rs` (tuning in `MovementSettings`; walking and sprint inertia), `crouch.rs` (crouching: shorter body, slower walk, vignette), `slide.rs` (sliding out of a fast sprint), `health.rs` (fall damage and delayed regeneration), `death.rs` (falling and respawn).
-- `world/`: the city. `map.rs` is `HyperMap`, a chunked grid of tiles with heights; `generator.rs` fills it; `mesh.rs` builds the voxel meshes and the collider; `mod.rs` spawns them from the seed that `main.rs` takes from `--seed` or picks at random.
-- `props.rs`: voxel models scattered over the city, so far chairs on paved squares, each with a box collider. Models live in `assets/models/` as `.glb`, built at 10x10 voxels per tile (the map itself is 5x5); `tools/blender/chair.py` regenerates the chair with `blender -b --factory-startup -P tools/blender/chair.py`.
-- `fallback.rs`: a model that fails to load is drawn as a red block of its size (put `FallbackBox` next to its `WorldAssetRoot`), and an image that fails to load becomes solid purple under the same handle. Both log an error.
-- `lighting.rs`: fixed night lighting and orbiting neon lamps.
-- `debug.rs`: loads and plays debug scripts. See [Debugging](#debugging).
+- `input/mod.rs`: devices to `PlayerInput`. Add new actions and bindings here; gameplay never reads devices.
+- `core/settings.rs`: parses `settings.toml` into the `Settings` resource; defaults live in its `Default` impls. Add new user options there.
+- `input/touch/`: on-screen joystick, jump, crouch and menu buttons and drag to look (pushing the joystick far forward sprints); adds to `PlayerInput`. Gesture handling lives in `mod.rs` and the overlay lives in `controls.rs`.
+- `ui/pause.rs`: `PauseState` and the pause menu. Pausing stops virtual time, which halts physics and the lamps.
+- `ui/death_screen.rs`: pixelated blood runs down the screen for a second after death, then a Restart button.
+- `ui/main_menu/` selects a new world and saves recent seeds. City generation starts after selection.
+- `ui/hud/` draws both translucent 3D strips in a single panel on an overlay camera. They have the same full length, and the energy strip is 1.5 pixels thick compared with 4 pixels for health. One spring makes the panel trail fast turns and overshoot slightly before settling. Panel rendering and spring dynamics live in `panel.rs` and `spring.rs`.
+- `core/awake.rs`: blocks display and system sleep while playing, not while paused.
+- `player/`: the body and camera (`mod.rs`), `look.rs`, `movement.rs` (tuning in `MovementSettings`; walking and sprint inertia), `crouch.rs` (crouching: shorter body, slower walk, vignette), `slide.rs` (sliding out of a fast sprint), `health.rs` (fall damage and delayed regeneration), `energy.rs` (sprint drain), `death.rs` (falling and respawn).
+- `world/`: the city. `map.rs` is `HyperMap`, a chunked grid of tiles with heights and walls (2.7 m high, on the outer fifth of a tile's side); `generator.rs` fills it, sometimes building rooms on squares (paved only, 4 to 6 tiles a side, no roof, one 2-tile doorway away from the corners) and then scattering wall runs, all of which can be walked around; `mesh.rs` builds the voxel meshes and the collider (mitring walls that meet on a tile, so the player does not catch on the corner); `mod.rs` spawns them from the seed selected in the menu or assigned by the command line.
+- `world/mode.rs`: the map modes. `world/structure/`: what holds the city up in the wall and ground modes, as data (`mod.rs`: what rests on what, and the load on it) and as entities (`spawn.rs`: pylons, columns and the giant wall).
+- `world/power/`: the power grid of poles, transformers, boxes and wires. `generator.rs` lays it out, `trunks.rs` brings power in along pylons and columns, `spawn.rs` builds the models, the wire mesh and one shared collider.
+- `world/pipes/`: seeded random 3D pipelines of voxel segments (straight, elbow, open end, single or a stacked pair), mostly overhead, running through wall tops and straight up through platforms, each cell with box colliders. `generator.rs` builds the pure `PipeMap`; the models `pipe*.glb` come from `tools/blender/props.py`.
+- `world/props.rs`: voxel models scattered over the city, chairs, trash cans, toilets, hydrants and (rarely) tables on paved tiles away from walls and doorways, one prop per tile, each with a box collider. Models live in `assets/models/` as `.glb`, built at 10x10 voxels per tile (the map itself is 5x5); `tools/blender/chair.py` and `tools/blender/props.py` (trash can, toilet, hydrant, table and the pipe segments) regenerate them with `blender -b --factory-startup -P tools/blender/<file>.py`.
+- `rendering/fallback.rs`: a model that fails to load is drawn as a red block of its size (put `FallbackBox` next to its `WorldAssetRoot`), and an image that fails to load becomes solid purple under the same handle. Both log an error.
+- `rendering/palette.rs` picks one of six dominant hues from the world seed. The palette colors the sky, distance fog, voxel terrain and large wall panels.
+- `rendering/lighting.rs` uses the palette for ambient light, moonlight and orbiting neon lamps.
+- `debug/`: loads and plays debug scripts. The runner lives in `mod.rs`, parsing in `steps.rs`, synthetic input in `device.rs`, and screenshot and state reporting in `diagnostics.rs`. See [Debugging](#debugging).
 - `tools/debug_scripts/`: example scripts that can run individually or in sequence.
 
 `cargo test` runs the player against real physics without a window.

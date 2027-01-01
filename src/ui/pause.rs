@@ -7,7 +7,7 @@ use bevy::{
     window::WindowFocused,
 };
 
-use crate::debug::Script;
+use crate::{core::session::game_is_playing, debug::Script};
 
 const BACKDROP: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
 pub(crate) const BUTTON: Color = Color::srgb(0.15, 0.16, 0.2);
@@ -29,7 +29,8 @@ impl Plugin for PausePlugin {
                     (navigate_menu, highlight_focused_button)
                         .chain()
                         .run_if(in_state(PauseState::Paused)),
-                ),
+                )
+                    .run_if(game_is_playing),
             );
     }
 }

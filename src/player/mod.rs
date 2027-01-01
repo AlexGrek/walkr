@@ -2,6 +2,7 @@
 
 mod crouch;
 mod death;
+mod energy;
 mod health;
 mod look;
 mod movement;
@@ -12,8 +13,11 @@ mod tests;
 use avian3d::prelude::*;
 use bevy::{post_process::effect_stack::Vignette, prelude::*};
 
+use crate::{core::session::game_start, rendering::palette::CityPalette, world::WorldConfig};
+
 pub use crouch::Crouch;
 pub use death::LifeState;
+pub use energy::Energy;
 pub use health::Health;
 pub use look::LookAngles;
 use movement::{GroundSensor, MovementSettings};
@@ -31,6 +35,7 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
+        let start = game_start(app);
         app.add_plugins((
             look::plugin,
             movement::plugin,
@@ -38,7 +43,7 @@ impl Plugin for PlayerPlugin {
             health::plugin,
             death::plugin,
         ))
-        .add_systems(Startup, spawn_player);
+        .add_systems(start, spawn_player);
     }
 }
 
@@ -64,13 +69,15 @@ fn initial_state() -> impl Bundle {
         Crouch::default(),
         Slide::default(),
         Health::default(),
+        Energy::default(),
         MovementSettings::default(),
         body_collider(HEIGHT),
         GroundSensor::caster(RADIUS, HEIGHT),
     )
 }
 
-fn spawn_player(mut commands: Commands) {
+fn spawn_player(mut commands: Commands, config: Option<Res<WorldConfig>>) {
+    let seed = config.map_or(0, |config| config.seed);
     commands.spawn((
         Name::new("Player"),
         Player,
@@ -89,6 +96,7 @@ fn spawn_player(mut commands: Commands) {
             Name::new("Player camera"),
             PlayerCamera,
             Camera3d::default(),
+            CityPalette::from_seed(seed).fog(),
             Projection::from(PerspectiveProjection {
                 fov: FOV_DEGREES.to_radians(),
                 ..default()

@@ -1,58 +1,31 @@
 //! Plays scripts from `--debug-file PATH [PATH ...]` or `--debug "wait 60; info"`.
 
+mod device;
+mod diagnostics;
+mod steps;
+
 use std::{
     collections::VecDeque,
-    ffi::OsString,
-    fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use avian3d::prelude::{GravityScale, LinearVelocity};
 use bevy::{
-    ecs::message::Message,
-    input::{
-        ButtonState,
-        gamepad::GamepadConnectionEvent,
-        keyboard::{Key, KeyboardFocusLost, KeyboardInput, NativeKey},
-        mouse::MouseMotion,
-        touch::TouchPhase,
-    },
+    input::{ButtonState, touch::TouchPhase},
     picking::PickingSystems,
     prelude::*,
-    reflect::{
-        TypeInfo, Typed,
-        enums::{DynamicEnum, VariantInfo},
-    },
-    render::{
-        ExtractSchedule, MainWorld, RenderApp,
-        render_resource::PipelineCache,
-        view::screenshot::{Screenshot, ScreenshotCaptured},
-    },
+    render::{ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache},
     time::{TimeSystems, TimeUpdateStrategy},
-    window::{PrimaryWindow, WindowEvent},
 };
 
-use crate::{
-    pause::PauseState,
-    player::{LookAngles, Player, PlayerCamera},
+use crate::player::{LookAngles, Player, PlayerCamera};
+
+use self::{
+    device::{drop_real_input, send_key, send_touch},
+    diagnostics::{print_info, take_screenshot},
+    steps::{STEPS, Step, USAGE, load_steps},
 };
-
-const USAGE: &str = "\
-  --debug-file PATH [PATH ...]   run script files in order
-  --debug \"STEP; STEP; ...\"     run an inline script";
-
-const STEPS: &str = "\
-Separate steps with `;` or put them on separate lines in a file:
-  wait FRAMES              let the game run
-  shot PATH.png            save a screenshot
-  info                     print the player's state
-  hold KEY FRAMES          hold a key, named as in Bevy's KeyCode: KeyW, Space, Escape
-  tap X Y                  touch the window for one frame, at fractions 0..1 of its size
-  look YAW PITCH           turn the player, in degrees
-  teleport X Y Z           put the player at a point, at rest
-  camera X Y Z TX TY TZ    view from a point towards a target
-  camera player            back to the player's view";
 
 /// One fixed tick, so that a script gives the same result on any machine.
 const FRAME: Duration = Duration::from_micros(15_625);
@@ -109,134 +82,6 @@ fn play(app: &mut App, steps: VecDeque<Step>) {
         First,
         run_script.before(TimeSystems).before(PickingSystems::Input),
     );
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Step {
-    Wait(u32),
-    Shot(PathBuf),
-    Info,
-    Hold(KeyCode, u32),
-    Tap(Vec2),
-    Look { yaw: f32, pitch: f32 },
-    Teleport(Vec3),
-    Camera { position: Vec3, target: Vec3 },
-    PlayerCamera,
-}
-
-fn load_steps(args: impl IntoIterator<Item = OsString>) -> Result<VecDeque<Step>, String> {
-    let mut args = args.into_iter().peekable();
-    let mut steps = VecDeque::new();
-    let is_value = |arg: &OsString| !arg.as_encoded_bytes().starts_with(b"--");
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--debug-file") => {
-                if !args.peek().is_some_and(is_value) {
-                    return Err("--debug-file needs at least one path".into());
-                }
-                while let Some(path) = args.next_if(is_value) {
-                    steps.extend(read_script_file(Path::new(&path))?);
-                }
-            }
-            Some("--debug") => {
-                let source = args.next_if(is_value).unwrap_or_default();
-                let source = source.to_str().ok_or("--debug: the script must be UTF-8")?;
-                steps.extend(parse(source).map_err(|error| format!("--debug: {error}"))?);
-            }
-            _ => (),
-        }
-    }
-    Ok(steps)
-}
-
-fn read_script_file(path: &Path) -> Result<VecDeque<Step>, String> {
-    let source = fs::read_to_string(path)
-        .map_err(|error| format!("--debug-file: cannot read `{}`: {error}", path.display()))?;
-    let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
-    parse_steps(source.split([';', '\n']))
-        .map_err(|error| format!("--debug-file: `{}`: {error}", path.display()))
-}
-
-fn parse(script: &str) -> Result<VecDeque<Step>, String> {
-    parse_steps(script.split(';'))
-}
-
-fn parse_steps<'a>(chunks: impl Iterator<Item = &'a str>) -> Result<VecDeque<Step>, String> {
-    let steps = chunks
-        .map(str::trim)
-        .filter(|step| !step.is_empty())
-        .map(|step| parse_step(step).map_err(|error| format!("bad step `{step}`: {error}")))
-        .collect::<Result<VecDeque<_>, _>>()?;
-    if steps.is_empty() {
-        return Err("the script is missing".into());
-    }
-    Ok(steps)
-}
-
-fn parse_step(step: &str) -> Result<Step, String> {
-    let words: Vec<_> = step.split_whitespace().collect();
-    Ok(match words[..] {
-        ["wait", frames] => Step::Wait(parse_frames(frames)?),
-        ["shot", path] => {
-            let path = PathBuf::from(path);
-            if path.extension().is_none_or(|extension| extension != "png") {
-                return Err("the path must end in .png".into());
-            }
-            Step::Shot(path)
-        }
-        ["info"] => Step::Info,
-        ["hold", key, frames] => Step::Hold(parse_key(key)?, parse_frames(frames)?),
-        ["tap", x, y] => {
-            let point = Vec2::new(parse_number(x)?, parse_number(y)?);
-            if point.clamp(Vec2::ZERO, Vec2::ONE) != point {
-                return Err("X and Y must be from 0 to 1".into());
-            }
-            Step::Tap(point)
-        }
-        ["look", yaw, pitch] => Step::Look {
-            yaw: parse_number(yaw)?,
-            pitch: parse_number(pitch)?,
-        },
-        ["teleport", x, y, z] => Step::Teleport(parse_point([x, y, z])?),
-        ["camera", "player"] => Step::PlayerCamera,
-        ["camera", x, y, z, tx, ty, tz] => Step::Camera {
-            position: parse_point([x, y, z])?,
-            target: parse_point([tx, ty, tz])?,
-        },
-        _ => return Err("unknown step or wrong number of arguments".into()),
-    })
-}
-
-fn parse_frames(word: &str) -> Result<u32, String> {
-    word.parse()
-        .ok()
-        .filter(|&frames| frames > 0)
-        .ok_or_else(|| format!("`{word}` is not a positive whole number"))
-}
-
-fn parse_number(word: &str) -> Result<f32, String> {
-    word.parse()
-        .ok()
-        .filter(|number: &f32| number.is_finite())
-        .ok_or_else(|| format!("`{word}` is not a number"))
-}
-
-fn parse_point([x, y, z]: [&str; 3]) -> Result<Vec3, String> {
-    Ok(Vec3::new(
-        parse_number(x)?,
-        parse_number(y)?,
-        parse_number(z)?,
-    ))
-}
-
-fn parse_key(name: &str) -> Result<KeyCode, String> {
-    let TypeInfo::Enum(keys) = KeyCode::type_info() else {
-        unreachable!("KeyCode is an enum");
-    };
-    keys.variant(name)
-        .filter(|variant| matches!(variant, VariantInfo::Unit(_)))
-        .and_then(|_| KeyCode::from_reflect(&DynamicEnum::new(name.to_owned(), ())))
-        .ok_or_else(|| format!("`{name}` is not a KeyCode"))
 }
 
 /// Exists only in a debug run.
@@ -353,71 +198,23 @@ fn start(world: &mut World, script: &mut Script, step: Step) {
     }
 }
 
-fn take_screenshot(world: &mut World, path: PathBuf) {
-    world.spawn(Screenshot::primary_window()).observe(
-        move |captured: On<ScreenshotCaptured>,
-              mut script: ResMut<Script>,
-              mut exit: MessageWriter<AppExit>| {
-            match save(&captured.image, &path) {
-                Ok(()) => {
-                    println!("shot {}", path.display());
-                    script.capturing = false;
-                }
-                Err(error) => {
-                    eprintln!("--debug: cannot save {}: {error}", path.display());
-                    exit.write(AppExit::error());
-                }
-            }
-        },
-    );
-}
-
-fn save(image: &Image, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
-    }
-    // Without alpha, which does not hold opacity here.
-    Ok(image.clone().try_into_dynamic()?.to_rgb8().save(path)?)
-}
-
-fn print_info(world: &mut World, script: &mut Script) {
-    let mut player = world
-        .query_filtered::<(&Transform, &LinearVelocity, &GravityScale, &LookAngles), With<Player>>(
-        );
-    let (transform, velocity, gravity, angles) = player.single(world).unwrap();
-    let frame_time = script.measured / script.measured_frames.max(1);
-    println!(
-        "info frame={} position={:.3} velocity={:.3} grounded={} yaw={:.1} pitch={:.1} state={:?} \
-         entities={} frame_time={:.2}ms",
-        script.frame,
-        transform.translation,
-        velocity.0,
-        // The movement code turns gravity off while it holds the player to the ground.
-        gravity.0 == 0.0,
-        angles.yaw.to_degrees(),
-        angles.pitch.to_degrees(),
-        world.resource::<State<PauseState>>().get(),
-        world.entities().count_spawned(),
-        frame_time.as_secs_f64() * 1000.0,
-    );
-    script.measured = Duration::ZERO;
-    script.measured_frames = 0;
-}
-
 fn set_free_camera(world: &mut World, view: Option<Transform>) {
     let mut free = world.query_filtered::<Entity, With<FreeCamera>>();
     for entity in free.iter(world).collect::<Vec<_>>() {
         world.despawn(entity);
     }
-    let mut player = world.query_filtered::<(&mut Camera, &Projection), With<PlayerCamera>>();
-    let (mut camera, projection) = player.single_mut(world).unwrap();
+    let mut player =
+        world.query_filtered::<(&mut Camera, &Projection, &DistanceFog), With<PlayerCamera>>();
+    let (mut camera, projection, fog) = player.single_mut(world).unwrap();
     camera.is_active = view.is_none();
-    let projection = projection.clone();
     if let Some(transform) = view {
+        let projection = projection.clone();
+        let fog = fog.clone();
         world.spawn((
             Name::new("Free camera"),
             FreeCamera,
             Camera3d::default(),
+            fog,
             // The UI would otherwise stay on the inactive camera.
             IsDefaultUiCamera,
             projection,
@@ -426,57 +223,19 @@ fn set_free_camera(world: &mut World, view: Option<Transform>) {
     }
 }
 
-/// Real devices must not disturb the script. A gamepad is ignored by never being connected.
-fn drop_real_input(world: &mut World) {
-    fn drop_messages<M: Message>(world: &mut World) {
-        world.resource_mut::<Messages<M>>().clear();
-    }
-    drop_messages::<KeyboardInput>(world);
-    drop_messages::<KeyboardFocusLost>(world);
-    drop_messages::<MouseMotion>(world);
-    drop_messages::<TouchInput>(world);
-    drop_messages::<GamepadConnectionEvent>(world);
-    // Clicks and touches on the menu.
-    drop_messages::<WindowEvent>(world);
-}
-
-fn send_key(world: &mut World, key_code: KeyCode, state: ButtonState) {
-    world.write_message(KeyboardInput {
-        key_code,
-        logical_key: Key::Unidentified(NativeKey::Unidentified),
-        state,
-        text: None,
-        repeat: false,
-        window: Entity::PLACEHOLDER,
-    });
-}
-
-fn send_touch(world: &mut World, point: Vec2, phase: TouchPhase) {
-    let mut window = world.query_filtered::<(Entity, &Window), With<PrimaryWindow>>();
-    let (entity, window) = window.single(world).unwrap();
-    let touch = TouchInput {
-        phase,
-        position: point * window.size(),
-        window: entity,
-        force: None,
-        id: 0,
-    };
-    world.write_message(touch);
-    // Menu buttons get their touches from here.
-    world.write_message(WindowEvent::from(touch));
-}
-
 #[cfg(test)]
 mod tests {
     use bevy::{
         input::InputPlugin as DevicePlugin,
         input_focus::InputFocus,
         state::app::StatesPlugin,
-        window::{CursorGrabMode, CursorOptions, WindowFocused},
+        window::{CursorGrabMode, CursorOptions, WindowEvent, WindowFocused},
     };
 
+    use super::steps::parse;
     use super::*;
-    use crate::{input::InputPlugin, pause::PausePlugin};
+    use crate::{input::InputPlugin, ui::pause::PausePlugin};
+    use std::path::Path;
 
     #[test]
     fn chains_script_files_in_argument_order() {

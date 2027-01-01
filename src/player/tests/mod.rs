@@ -1,6 +1,7 @@
 //! Runs the real player against real physics, without a window.
 
 mod city;
+mod walls;
 
 use std::time::Duration;
 
@@ -8,8 +9,8 @@ use avian3d::prelude::*;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 
 use super::{
-    Crouch, HEIGHT, Health, LifeState, LookAngles, Player, PlayerCamera, PlayerPlugin, SPAWN_POINT,
-    Slide,
+    Crouch, Energy, HEIGHT, Health, LifeState, LookAngles, Player, PlayerCamera, PlayerPlugin,
+    SPAWN_POINT, Slide,
 };
 use crate::{input::PlayerInput, world::DeathHeight};
 
@@ -181,6 +182,30 @@ fn sprints_only_forwards() {
     walk(&mut app, -1.0);
     run(&mut app, 64);
     assert!(horizontal_speed(&mut app) < 6.1);
+}
+
+#[test]
+fn sprinting_spends_energy_at_a_fixed_rate() {
+    let mut app = app();
+    let mut energy = app.world_mut().query_filtered::<&Energy, With<Player>>();
+    let fraction = |app: &App, energy: &mut QueryState<&Energy, With<Player>>| {
+        energy.single(app.world()).unwrap().fraction()
+    };
+    assert_eq!(fraction(&app, &mut energy), 1.0);
+
+    app.world_mut().resource_mut::<PlayerInput>().sprint = true;
+    walk(&mut app, -1.0);
+    run(&mut app, 16);
+    assert_eq!(fraction(&app, &mut energy), 1.0);
+
+    walk(&mut app, 1.0);
+    run(&mut app, 64);
+    let after_sprint = fraction(&app, &mut energy);
+    assert!((after_sprint - 0.9).abs() < 1e-5);
+
+    app.world_mut().resource_mut::<PlayerInput>().sprint = false;
+    run(&mut app, 16);
+    assert_eq!(fraction(&app, &mut energy), after_sprint);
 }
 
 #[test]

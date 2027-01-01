@@ -1,6 +1,8 @@
 //! Turns keyboard, mouse and gamepad state into one device-independent [`PlayerInput`].
 //! Gameplay code reads only `PlayerInput`, never devices.
 
+pub mod touch;
+
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
@@ -8,10 +10,11 @@ use bevy::{
 };
 
 use crate::{
+    core::session::{GamePhase, game_is_playing},
+    core::settings::{Settings, SprintMode},
     debug::Script,
-    pause::PauseState,
     player::LifeState,
-    settings::{Settings, SprintMode},
+    ui::pause::PauseState,
 };
 
 /// Radians per pixel of mouse motion.
@@ -30,17 +33,22 @@ impl Plugin for InputPlugin {
                 // A debug run ignores the mouse, so it must leave the cursor to the user.
                 capture_cursor
                     .run_if(not(resource_exists::<Script>))
+                    .run_if(game_is_playing)
                     .run_if(in_state(LifeState::Alive)),
             )
             .add_systems(
                 OnEnter(LifeState::Alive),
-                capture_cursor.run_if(not(resource_exists::<Script>)),
+                capture_cursor
+                    .run_if(not(resource_exists::<Script>))
+                    .run_if(game_is_playing),
             )
+            .add_systems(OnExit(GamePhase::Menu), capture_cursor)
             .add_systems(OnEnter(PauseState::Paused), (release_cursor, clear_input))
             .add_systems(OnEnter(LifeState::Dead), (release_cursor, clear_input))
             .configure_sets(
                 RunFixedMainLoop,
                 GatherInput
+                    .run_if(game_is_playing)
                     .run_if(in_state(PauseState::Running))
                     .run_if(in_state(LifeState::Alive))
                     // Skips the frame of a switch: the press that resumed must not also jump.

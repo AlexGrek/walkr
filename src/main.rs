@@ -1,20 +1,17 @@
-mod awake;
-mod death_screen;
+mod core;
 mod debug;
-mod fallback;
-mod health_bar;
 mod input;
-mod lighting;
-mod pause;
 mod player;
-mod props;
-mod settings;
-mod touch;
+mod rendering;
+mod ui;
 mod world;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, WindowMode};
+
+use core::session::GamePhase;
+use world::{Mode, WorldConfig};
 
 fn main() -> AppExit {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -24,19 +21,27 @@ fn main() -> AppExit {
         // Primary, not Current: there is no current monitor before the window exists.
         WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
     };
-    let seed = match args.iter().position(|arg| arg == "--seed") {
-        None => rand::random(),
-        Some(at) => args
-            .get(at + 1)
+    let seed = args.iter().position(|arg| arg == "--seed").map(|at| {
+        args.get(at + 1)
             .and_then(|seed| seed.to_str())
             .and_then(|seed| seed.parse().ok())
             .unwrap_or_else(|| {
                 eprintln!("--seed needs a whole number from 0 to {}", u64::MAX);
                 std::process::exit(2);
-            }),
-    };
+            })
+    });
+    let map_mode = args.iter().position(|arg| arg == "--mode").map(|at| {
+        args.get(at + 1)
+            .and_then(|mode| mode.to_str())
+            .and_then(|mode| mode.parse().ok())
+            .unwrap_or_else(|| {
+                eprintln!("--mode needs one of: floating, wall, ground");
+                std::process::exit(2);
+            })
+    });
 
-    App::new()
+    let mut app = App::new();
+    app
         // First, so that a bad script is reported before anything starts.
         .add_plugins(debug::DebugPlugin)
         .add_plugins((
@@ -49,20 +54,39 @@ fn main() -> AppExit {
                 ..default()
             }),
             PhysicsPlugins::default(),
-        ))
-        .add_plugins((
-            settings::SettingsPlugin,
-            pause::PausePlugin,
-            death_screen::DeathScreenPlugin,
-            awake::AwakePlugin,
-            input::InputPlugin,
-            touch::TouchPlugin,
-            player::PlayerPlugin,
-            health_bar::HealthBarPlugin,
-            world::WorldPlugin { seed },
-            props::PropsPlugin { seed },
-            fallback::FallbackPlugin,
-            lighting::LightingPlugin,
-        ))
-        .run()
+        ));
+
+    let debug = app.world().contains_resource::<debug::Script>();
+    if debug || seed.is_some() {
+        let seed = seed.unwrap_or_else(rand::random);
+        app.insert_resource(WorldConfig {
+            seed,
+            mode: map_mode.unwrap_or_else(|| Mode::from_seed(seed)),
+        });
+        if !debug {
+            ui::main_menu::remember_seed(seed);
+        }
+    } else {
+        app.insert_state(GamePhase::Menu)
+            .add_plugins(ui::main_menu::MainMenuPlugin { mode: map_mode });
+    }
+
+    app.add_plugins((
+        core::settings::SettingsPlugin,
+        ui::pause::PausePlugin,
+        ui::death_screen::DeathScreenPlugin,
+        core::awake::AwakePlugin,
+        input::InputPlugin,
+        input::touch::TouchPlugin,
+        player::PlayerPlugin,
+        ui::hud::HudPlugin,
+        world::WorldPlugin,
+        world::pipes::PipesPlugin,
+        world::power::PowerPlugin,
+        world::props::PropsPlugin,
+        rendering::fallback::FallbackPlugin,
+        rendering::palette::CityPalettePlugin,
+        rendering::lighting::LightingPlugin,
+    ))
+    .run()
 }
