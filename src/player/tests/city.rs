@@ -107,6 +107,7 @@ fn walk_to(app: &mut App, (at, tile): Place) {
 fn city(mode: Mode) -> App {
     let mut app = empty_app();
     app.init_asset::<StandardMaterial>()
+        .init_asset::<Image>()
         .insert_resource(WorldConfig { seed: SEED, mode })
         .add_plugins(WorldPlugin);
     app.finish();

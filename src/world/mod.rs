@@ -1,5 +1,6 @@
 //! The static world: a generated [`HyperMap`], drawn as voxels and walked on as a smooth surface.
 
+mod faces;
 mod generator;
 pub mod map;
 mod mesh;
@@ -84,6 +85,7 @@ fn spawn_map(
     map: Res<HyperMap>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     // One collider for the whole map: chunk seams would trip the player.
     commands.spawn((
@@ -96,6 +98,7 @@ fn spawn_map(
     // The tint multiplies the voxel colours already stored in the mesh vertices.
     let material = materials.add(StandardMaterial {
         base_color: CityPalette::from_seed(config.seed).surface_tint(),
+        base_color_texture: Some(images.add(faces::voxel_texture())),
         perceptual_roughness: 0.95,
         ..default()
     });

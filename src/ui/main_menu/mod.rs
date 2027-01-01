@@ -261,6 +261,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<InputFocus>()
             .insert_state(GamePhase::Menu)

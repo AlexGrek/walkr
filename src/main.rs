@@ -9,7 +9,7 @@ mod world;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use bevy::window::{MonitorSelection, WindowMode};
+use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 
 use core::session::GamePhase;
 use world::{Mode, WorldConfig};
@@ -42,22 +42,27 @@ fn main() -> AppExit {
     });
 
     let mut app = App::new();
-    app
-        // First, so that a bad script is reported before anything starts.
-        .add_plugins(debug::DebugPlugin)
-        .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "walkr".into(),
-                    mode,
-                    ..default()
-                }),
+    // First, so that a bad script is reported before anything starts.
+    app.add_plugins(debug::DebugPlugin);
+    let debug = app.world().contains_resource::<debug::Script>();
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "walkr".into(),
+                mode,
+                // Waiting for the screen would hide what a frame costs.
+                present_mode: if debug {
+                    PresentMode::AutoNoVsync
+                } else {
+                    PresentMode::default()
+                },
                 ..default()
             }),
-            PhysicsPlugins::default(),
-        ));
+            ..default()
+        }),
+        PhysicsPlugins::default(),
+    ));
 
-    let debug = app.world().contains_resource::<debug::Script>();
     if debug || seed.is_some() {
         let seed = seed.unwrap_or_else(rand::random);
         app.insert_resource(WorldConfig {
