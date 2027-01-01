@@ -1,14 +1,20 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use super::{Player, look::LookAngles};
+use super::{HEIGHT, Player, RADIUS, look::LookAngles};
 use crate::input::PlayerInput;
 
+/// Radius of the cast ball relative to the capsule.
+const BALL_SCALE: f32 = 0.9;
 /// How far below the feet still counts as standing.
 const GROUND_TOLERANCE: f32 = 0.1;
+/// A falling player lands once the feet are this close to the ground.
+const LANDING_GAP: f32 = 0.02;
+/// Speed of closing the gap between feet and ground, in m/s per metre.
+const GAP_CLOSING_RATE: f32 = 16.0;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(FixedUpdate, (walk, jump));
+    app.add_systems(FixedUpdate, (walk, follow_ground, jump).chain());
 }
 
 #[derive(Component)]
@@ -41,8 +47,9 @@ pub struct GroundSensor;
 
 impl GroundSensor {
     /// Casts a ball, slightly thinner than the capsule so walls are not hit, down to the feet.
+    /// One hit is enough: the capsule stops at a wall before the ball can reach it.
     pub fn caster(radius: f32, height: f32) -> ShapeCaster {
-        let ball = radius * 0.9;
+        let ball = radius * BALL_SCALE;
         ShapeCaster::new(
             Collider::sphere(ball),
             Vec3::ZERO,
@@ -53,9 +60,13 @@ impl GroundSensor {
     }
 }
 
-pub fn is_grounded(hits: &ShapeHits, settings: &MovementSettings) -> bool {
+fn ground<'a>(hits: &'a ShapeHits, settings: &MovementSettings) -> Option<&'a ShapeHitData> {
     hits.iter()
-        .any(|hit| hit.normal1.angle_between(Vec3::Y) <= settings.max_slope)
+        .find(|hit| hit.normal1.angle_between(Vec3::Y) <= settings.max_slope)
+}
+
+pub fn is_grounded(hits: &ShapeHits, settings: &MovementSettings) -> bool {
+    ground(hits, settings).is_some()
 }
 
 fn walk(
@@ -86,12 +97,58 @@ fn walk(
     velocity.z = horizontal.z;
 }
 
+/// Keeps a standing player on the ground, so slopes neither launch nor slide them.
+/// Gravity is off exactly while the player is held to the ground this way.
+fn follow_ground(
+    player: Single<
+        (
+            &mut LinearVelocity,
+            &mut GravityScale,
+            &ShapeHits,
+            &MovementSettings,
+        ),
+        With<Player>,
+    >,
+) {
+    let (mut velocity, mut gravity, hits, settings) = player.into_inner();
+    let held = gravity.0 == 0.0;
+    let Some(hit) = ground(hits, settings) else {
+        if held {
+            // Walking off a ledge starts a plain fall, without the speed of the slope.
+            gravity.0 = 1.0;
+            velocity.y = 0.0;
+        }
+        return;
+    };
+
+    let normal = hit.normal1;
+    // The ball is thinner than the capsule, so it travels further the steeper the ground is.
+    let resting_distance = HEIGHT / 2.0 - RADIUS + RADIUS * (1.0 - BALL_SCALE) / normal.y;
+    let gap = hit.distance - resting_distance;
+    let slope_speed = -(normal.x * velocity.x + normal.z * velocity.z) / normal.y;
+    // The cast still reaches the ground when a jump starts, so the rising player must be let go.
+    let landed = gap <= LANDING_GAP && velocity.y <= slope_speed;
+    if held || landed {
+        gravity.0 = 0.0;
+        velocity.y = slope_speed - gap * GAP_CLOSING_RATE;
+    }
+}
+
 fn jump(
     input: Res<PlayerInput>,
-    player: Single<(&mut LinearVelocity, &ShapeHits, &MovementSettings), With<Player>>,
+    player: Single<
+        (
+            &mut LinearVelocity,
+            &mut GravityScale,
+            &ShapeHits,
+            &MovementSettings,
+        ),
+        With<Player>,
+    >,
 ) {
-    let (mut velocity, hits, settings) = player.into_inner();
+    let (mut velocity, mut gravity, hits, settings) = player.into_inner();
     if input.jump && is_grounded(hits, settings) {
+        gravity.0 = 1.0;
         velocity.y = settings.jump_speed;
     }
 }

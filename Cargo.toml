@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 avian3d = "0.8"
 bevy = "0.20"
+keepawake = "0.6"
 rand = "0.10"
 
 # Light optimization for our code, full for dependencies: fast rebuilds, playable debug builds.

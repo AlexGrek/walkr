@@ -1,5 +1,6 @@
 //! First-person player: a physics capsule with a camera at eye height.
 
+mod death;
 mod look;
 mod movement;
 #[cfg(test)]
@@ -11,8 +12,8 @@ use bevy::prelude::*;
 use look::LookAngles;
 use movement::{GroundSensor, MovementSettings};
 
-const RADIUS: f32 = 0.4;
-const HEIGHT: f32 = 1.8;
+pub const RADIUS: f32 = 0.4;
+pub const HEIGHT: f32 = 1.8;
 /// Eye position relative to the capsule center.
 const EYE_OFFSET: f32 = 0.7;
 const MASS: f32 = 80.0;
@@ -23,7 +24,7 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((look::plugin, movement::plugin))
+        app.add_plugins((look::plugin, movement::plugin, death::plugin))
             .add_systems(Startup, spawn_player);
     }
 }
@@ -52,6 +53,7 @@ fn spawn_player(mut commands: Commands) {
             Friction::ZERO.with_combine_rule(CoefficientCombine::Min),
             Restitution::ZERO.with_combine_rule(CoefficientCombine::Min),
             TransformInterpolation,
+            GravityScale::default(),
             GroundSensor::caster(RADIUS, HEIGHT),
         ),
         children![(

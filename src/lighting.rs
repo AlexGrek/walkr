@@ -5,47 +5,51 @@ use bevy::{
     prelude::*,
 };
 
-const DAY_LENGTH_SECS: f32 = 120.0;
-/// Fraction of a day: 0 is midnight, 0.5 is noon.
-const START_TIME_OF_DAY: f32 = 0.375;
-const SUN_ILLUMINANCE: f32 = light_consts::lux::AMBIENT_DAYLIGHT;
-/// Keeps the noon sun off the zenith, so shadows stay visible.
-const SUN_TILT: f32 = 0.5;
-const SUN_NOON_COLOR: Color = Color::srgb(1.0, 0.97, 0.92);
-const SUN_HORIZON_COLOR: Color = Color::srgb(1.0, 0.5, 0.2);
-const AMBIENT_NIGHT: f32 = 200.0;
-const AMBIENT_DAY: f32 = 400.0;
-const AMBIENT_NIGHT_COLOR: Color = Color::srgb(0.45, 0.55, 1.0);
-const SKY_NIGHT: Color = Color::srgb(0.01, 0.015, 0.04);
-const SKY_HORIZON: Color = Color::srgb(0.55, 0.3, 0.25);
-const SKY_DAY: Color = Color::srgb(0.45, 0.65, 0.9);
-/// Covers the diagonal of the 60 x 60 m arena.
-const SHADOW_DISTANCE: f32 = 90.0;
+use crate::world::map::{LEVEL, SUBHEIGHT_SIZE};
+
+// It is always night.
+const SKY_COLOR: Color = Color::srgb(0.015, 0.008, 0.035);
+const AMBIENT_COLOR: Color = Color::srgb(0.5, 0.45, 1.0);
+/// High enough that platforms under other platforms stay readable.
+const AMBIENT_BRIGHTNESS: f32 = 250.0;
+const MOON_COLOR: Color = Color::srgb(0.6, 0.7, 1.0);
+const MOON_ILLUMINANCE: f32 = 600.0;
+/// Radians off vertical, so that edges read.
+const MOON_TILT: f32 = 0.35;
+/// Covers the diagonal of the 99 x 99 m city.
+const SHADOW_DISTANCE: f32 = 140.0;
 const FIRST_CASCADE_FAR_BOUND: f32 = 8.0;
 
 const LAMP_INTENSITY: f32 = 1_000_000.0;
 const LAMP_RANGE: f32 = 25.0;
 const LAMP_BULB_RADIUS: f32 = 0.15;
 const LAMP_GLOW: f32 = 8.0;
-/// (colour, orbit radius m, height m, angular speed rad/s)
-const LAMPS: [(Color, f32, f32, f32); 4] = [
-    (Color::srgb(1.0, 0.15, 0.1), 6.0, 2.0, 0.6),
-    (Color::srgb(0.1, 1.0, 0.2), 10.0, 3.5, -0.4),
-    (Color::srgb(0.15, 0.3, 1.0), 15.0, 5.0, 0.3),
-    (Color::srgb(1.0, 0.2, 0.9), 20.0, 2.8, -0.2),
+const LEVEL_HEIGHT: f32 = LEVEL as f32 * SUBHEIGHT_SIZE;
+/// Metres a lamp flies above its platform level.
+const LAMP_CLEARANCE: f32 = 2.0;
+/// (colour, orbit radius m, platform level, angular speed rad/s)
+const LAMPS: [(Color, f32, i8, f32); 5] = [
+    (Color::srgb(1.0, 0.1, 0.8), 6.0, 0, 0.6),
+    (Color::srgb(0.1, 0.9, 1.0), 10.0, 1, -0.4),
+    (Color::srgb(0.55, 0.2, 1.0), 15.0, -1, 0.3),
+    (Color::srgb(1.0, 0.35, 0.05), 20.0, 2, -0.2),
+    (Color::srgb(0.1, 1.0, 0.45), 18.0, -2, 0.25),
 ];
 
 pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (spawn_sun, spawn_lamps))
-            .add_systems(Update, (update_day_cycle, orbit_lamps));
+        app.insert_resource(ClearColor(SKY_COLOR))
+            .insert_resource(GlobalAmbientLight {
+                color: AMBIENT_COLOR,
+                brightness: AMBIENT_BRIGHTNESS,
+                ..default()
+            })
+            .add_systems(Startup, (spawn_moon, spawn_lamps))
+            .add_systems(Update, orbit_lamps);
     }
 }
-
-#[derive(Component)]
-struct Sun;
 
 #[derive(Component)]
 struct Orbit {
@@ -62,42 +66,21 @@ impl Orbit {
     }
 }
 
-struct SkyState {
-    to_sun: Vec3,
-    sun_illuminance: f32,
-    sun_color: Color,
-    ambient_brightness: f32,
-    ambient_color: Color,
-    clear_color: Color,
-}
-
-fn sky_state(time_of_day: f32) -> SkyState {
-    let (sin, cos) = ((time_of_day - 0.25) * TAU).sin_cos();
-    let to_sun = Vec3::new(cos, sin * SUN_TILT.cos(), sin * SUN_TILT.sin());
-    let height = to_sun.y;
-    let daylight = (height / 0.4).clamp(0.0, 1.0);
-    // Starts slightly below the horizon so dawn and dusk glow before the sun is up.
-    let twilight = ((height + 0.2) / 0.3).clamp(0.0, 1.0);
-    SkyState {
-        to_sun,
-        sun_illuminance: SUN_ILLUMINANCE * (height / 0.25).clamp(0.0, 1.0),
-        sun_color: SUN_HORIZON_COLOR.mix(&SUN_NOON_COLOR, daylight),
-        ambient_brightness: AMBIENT_NIGHT.lerp(AMBIENT_DAY, daylight),
-        ambient_color: AMBIENT_NIGHT_COLOR.mix(&Color::WHITE, daylight),
-        clear_color: SKY_NIGHT
-            .mix(&SKY_HORIZON, twilight)
-            .mix(&SKY_DAY, daylight),
-    }
-}
-
-fn spawn_sun(mut commands: Commands) {
+fn spawn_moon(mut commands: Commands) {
     commands.spawn((
-        Name::new("Sun"),
-        Sun,
+        Name::new("Moon"),
         DirectionalLight {
+            color: MOON_COLOR,
+            illuminance: MOON_ILLUMINANCE,
             shadow_maps_enabled: true,
             ..default()
         },
+        Transform::from_rotation(Quat::from_euler(
+            EulerRot::YXZ,
+            MOON_TILT,
+            MOON_TILT - TAU / 4.0,
+            0.0,
+        )),
         CascadeShadowConfigBuilder {
             first_cascade_far_bound: FIRST_CASCADE_FAR_BOUND,
             maximum_distance: SHADOW_DISTANCE,
@@ -113,10 +96,10 @@ fn spawn_lamps(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let bulb = meshes.add(Sphere::new(LAMP_BULB_RADIUS));
-    for (i, (color, radius, height, speed)) in LAMPS.into_iter().enumerate() {
+    for (i, (color, radius, level, speed)) in LAMPS.into_iter().enumerate() {
         let orbit = Orbit {
             radius,
-            height,
+            height: f32::from(level) * LEVEL_HEIGHT + LAMP_CLEARANCE,
             speed,
             angle: i as f32 * TAU / LAMPS.len() as f32,
         };
@@ -145,39 +128,9 @@ fn spawn_lamps(
     }
 }
 
-fn update_day_cycle(
-    time: Res<Time>,
-    mut sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-    mut clear_color: ResMut<ClearColor>,
-) {
-    let days = time.elapsed_secs_f64() / f64::from(DAY_LENGTH_SECS);
-    let sky = sky_state((days + f64::from(START_TIME_OF_DAY)).fract() as f32);
-    let (light, transform) = &mut *sun;
-    light.illuminance = sky.sun_illuminance;
-    light.color = sky.sun_color;
-    transform.look_to(-sky.to_sun, Vec3::Y);
-    ambient.brightness = sky.ambient_brightness;
-    ambient.color = sky.ambient_color;
-    clear_color.0 = sky.clear_color;
-}
-
 fn orbit_lamps(time: Res<Time>, mut lamps: Query<(&mut Orbit, &mut Transform)>) {
     for (mut orbit, mut transform) in &mut lamps {
         orbit.angle = (orbit.angle + orbit.speed * time.delta_secs()) % TAU;
         transform.translation = orbit.position();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn noon_is_bright_and_midnight_is_dark() {
-        let noon = sky_state(0.5);
-        assert_eq!(noon.sun_illuminance, SUN_ILLUMINANCE);
-        assert!(noon.to_sun.y > 0.8);
-        assert_eq!(sky_state(0.0).sun_illuminance, 0.0);
     }
 }

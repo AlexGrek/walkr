@@ -11,10 +11,13 @@ const PITCH_LIMIT: f32 = FRAC_PI_2 - 0.01;
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         RunFixedMainLoop,
-        (update_look_angles, rotate_camera)
-            .chain()
-            .after(GatherInput)
-            .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+        (
+            update_look_angles
+                .after(GatherInput)
+                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            // After the fixed loop, because respawning there resets the angles.
+            rotate_camera.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
+        ),
     );
 }
 

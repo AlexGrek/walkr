@@ -21,20 +21,20 @@ impl Plugin for InputPlugin {
         app.init_resource::<PlayerInput>()
             .add_systems(OnEnter(PauseState::Running), capture_cursor)
             .add_systems(OnEnter(PauseState::Paused), (release_cursor, clear_input))
-            .add_systems(
+            .configure_sets(
                 RunFixedMainLoop,
-                gather_input
+                GatherInput
                     .run_if(in_state(PauseState::Running))
                     // Skips the frame of the switch: the press that resumed must not also jump.
                     .run_if(not(state_changed::<PauseState>))
-                    .in_set(GatherInput)
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
             )
+            .add_systems(RunFixedMainLoop, gather_input.in_set(GatherInput))
             .add_systems(FixedLast, clear_pressed_actions);
     }
 }
 
-/// Order per-frame readers of [`PlayerInput`] after this set.
+/// Systems that write [`PlayerInput`]. Order its per-frame readers after this set.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GatherInput;
 
@@ -62,7 +62,8 @@ fn clear_input(mut input: ResMut<PlayerInput>) {
     *input = PlayerInput::default();
 }
 
-fn gather_input(
+/// Starts each frame's input afresh. Other sources run after it and add to the result.
+pub fn gather_input(
     mut input: ResMut<PlayerInput>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
