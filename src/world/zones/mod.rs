@@ -291,5 +291,6 @@ pub(super) fn fit_out(
         }
         site.rng = &mut *loose;
         industry::crates(&mut site, district.zone);
+        site.settle();
     }
 }

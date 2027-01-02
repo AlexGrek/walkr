@@ -119,6 +119,13 @@ impl Member {
 
 /// Model of a member, centred, filling its collider.
 fn mesh(kind: Kind, size: Vec3) -> Mesh {
+    // A girder is exactly a tile wide, so at full size it would flicker against walls.
+    let inset = 0.005;
+    let size = if kind == Kind::Girder {
+        size + Vec3::new(-2.0 * inset, 0.0, 2.0 * inset)
+    } else {
+        size
+    };
     let boxed = |size: Vec3, at: Vec3| Mesh::from(Cuboid::from_size(size)).translated_by(at);
     let plate = |height: f32, y: f32| boxed(Vec3::new(size.x, height, size.z), Vec3::Y * y);
     let parts = match kind {
@@ -148,8 +155,12 @@ fn mesh(kind: Kind, size: Vec3) -> Mesh {
         Kind::Girder => {
             let flange = 0.09;
             let y = (size.y - flange) / 2.0;
-            let web = Vec3::new(size.x * 0.7, size.y, size.z);
-            vec![boxed(web, Vec3::ZERO), plate(flange, y), plate(flange, -y)]
+            let web = Vec3::new(size.x * 0.7, size.y - flange, size.z);
+            vec![
+                boxed(web, Vec3::ZERO),
+                plate(flange, y),
+                plate(flange, inset - y),
+            ]
         }
         Kind::Truss => {
             let mut parts = lattice(size.xyz(), Quat::IDENTITY);

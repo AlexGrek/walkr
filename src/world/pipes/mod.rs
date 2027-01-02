@@ -156,7 +156,8 @@ fn spawn_pipes(mut commands: Commands, pipes: Res<PipeMap>, assets: Res<AssetSer
             children![(
                 WorldAssetRoot(model),
                 FallbackBox(Vec3::splat(TILE_SIZE)),
-                Transform::from_rotation(pipe.rotation()),
+                // Slightly larger than its cell, or it would flicker against floors and walls.
+                Transform::from_rotation(pipe.rotation()).with_scale(Vec3::splat(1.002)),
             )],
         ));
     }

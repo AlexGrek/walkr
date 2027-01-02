@@ -60,6 +60,7 @@ def export(name, vox, colors, w, d, origin=None):
         mat.roughness = 0.9
         mat.metallic = 0.0
         mat.use_nodes = True
+        mat.use_backface_culling = True  # else hidden faces flicker through what touches them
         bsdf = mat.node_tree.nodes["Principled BSDF"]
         bsdf.inputs["Base Color"].default_value = col
         bsdf.inputs["Roughness"].default_value = 0.9

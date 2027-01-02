@@ -409,7 +409,14 @@ fn build_walls(rng: &mut StdRng, looks: &mut StdRng, map: &mut HyperMap, structu
                 .flat_map(|&at| [(at, tile.height), (at + side, tile.height)]),
         );
         let material = materials[looks.random_range(0..materials.len())];
-        for &at in &row[1..row.len() - 1] {
+        let run = &row[1..row.len() - 1];
+        // A run can reach into the next zone, where furniture may stand. Only now, so that giving up
+        // changes nothing else of the seed.
+        let (low, high) = (tile.height, tile.height + WALL_HEIGHT);
+        if run.iter().any(|&at| structure.fills(at, low, high)) {
+            continue;
+        }
+        for &at in run {
             map.set(
                 at,
                 Tile {

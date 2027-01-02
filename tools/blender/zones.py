@@ -119,6 +119,7 @@ def painted():
     if mat is None:
         mat = bpy.data.materials.new("painted")
         mat.use_nodes = True
+        mat.use_backface_culling = True  # else hidden faces flicker through what touches them
         nodes = mat.node_tree.nodes
         bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
         color = nodes.new("ShaderNodeVertexColor")
@@ -158,6 +159,7 @@ def export(name, vox, size):
         mat = bpy.data.materials.get(key) or bpy.data.materials.new(key)
         mat.diffuse_color = col[:4]
         mat.use_nodes = True
+        mat.use_backface_culling = True  # else hidden faces flicker through what touches them
         bsdf = mat.node_tree.nodes["Principled BSDF"]
         bsdf.inputs["Base Color"].default_value = col[:4]
         bsdf.inputs["Roughness"].default_value = 0.9

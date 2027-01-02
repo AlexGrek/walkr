@@ -8,18 +8,21 @@ use avian3d::prelude::*;
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use serde::{Deserialize, Serialize};
 
+use super::building::Area;
 use crate::{
     core::session::{GamePhase, game_start},
     rendering::fallback::FallbackBox,
     world::{
         WorldSetup,
         crates::Crate,
-        map::{HyperMap, SUBHEIGHT_SIZE, TILE_SIZE},
+        map::{DIRECTIONS, HyperMap, SUBHEIGHT_SIZE, TILE_SIZE},
     },
 };
 
 /// The models' voxel, which is also one subheight.
 const VOXEL: f32 = TILE_SIZE / 10.0;
+/// Thickness of a wall, in half voxels.
+pub(super) const WALL: i32 = 4;
 
 /// File name, and width (x), depth (z) and height in voxels, which must match the model.
 macro_rules! kinds {
@@ -102,17 +105,45 @@ pub struct Furniture {
 }
 
 impl Furniture {
-    /// The corner tiles, both inclusive.
-    pub fn tiles(&self) -> (IVec2, IVec2) {
+    /// Along map x and y, in voxels.
+    fn size(&self) -> IVec2 {
         let size = self.kind.voxels().truncate();
-        let size = if self.turn % 2 == 0 { size } else { size.yx() };
-        let low = IVec2::from(self.at);
-        (low, low + (size + 9) / 10 - 1)
+        if self.turn % 2 == 0 { size } else { size.yx() }
     }
 
-    fn transform(&self) -> Transform {
+    /// The corner tiles, both inclusive.
+    pub fn tiles(&self) -> (IVec2, IVec2) {
+        let low = IVec2::from(self.at);
+        (low, low + (self.size() + 9) / 10 - 1)
+    }
+
+    /// The sides where a wall stands on its own tiles.
+    pub fn walls(&self, map: &HyperMap) -> impl Iterator<Item = IVec2> {
         let (low, high) = self.tiles();
-        let middle = (low + high + 1).as_vec2() / 2.0 * TILE_SIZE;
+        DIRECTIONS.into_iter().filter(move |&side| {
+            (Area { low, high }).edge(side).tiles().any(|at| {
+                let tile = map.tile(at, self.height);
+                tile.is_some_and(|tile| tile.has_wall(side))
+            })
+        })
+    }
+
+    /// Its lowest and highest corner, in half voxels: in the middle of its tiles, but pushed off
+    /// the walls, which take up part of them.
+    pub fn bounds(&self, map: &HyperMap) -> (IVec2, IVec2) {
+        let ((low, high), size) = (self.tiles(), self.size());
+        let gap = (high - low + 1) * 10 - size;
+        let push: IVec2 = self
+            .walls(map)
+            .map(|side| -side * (WALL - gap).max(IVec2::ZERO))
+            .sum();
+        let middle = (low + high + 1) * 10 + push;
+        (middle - size, middle + size)
+    }
+
+    fn transform(&self, map: &HyperMap) -> Transform {
+        let (low, high) = self.bounds(map);
+        let middle = (low + high).as_vec2() / 4.0 * VOXEL;
         let floor = self.height as f32 * SUBHEIGHT_SIZE;
         Transform::from_xyz(middle.x, floor, middle.y)
             .with_rotation(Quat::from_rotation_y(self.turn as f32 * FRAC_PI_2))
@@ -131,7 +162,7 @@ impl Plugin for FurniturePlugin {
 fn spawn(mut commands: Commands, map: Res<HyperMap>, assets: Res<AssetServer>) {
     for furniture in &map.furniture {
         let size = furniture.kind.voxels().xzy().as_vec3() * VOXEL;
-        let (file, place) = (furniture.kind.file(), furniture.transform());
+        let (file, place) = (furniture.kind.file(), furniture.transform(&map));
         spawn_piece(&mut commands, &assets, file, file, size, place);
     }
 }

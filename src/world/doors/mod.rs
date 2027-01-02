@@ -134,8 +134,10 @@ impl Panel {
         match self {
             Panel::Swing(side) => {
                 let turn = Quat::from_rotation_y(-side * door.swing * open * FRAC_PI_2);
+                // Open, it stands within the doorway, not half in what is beside it.
+                let hinge = LEAF - open * THICKNESS / 2.0;
                 Transform::from_translation(
-                    Vec3::X * side * LEAF + turn * (Vec3::NEG_X * side * LEAF / 2.0),
+                    Vec3::X * side * hinge + turn * (Vec3::NEG_X * side * LEAF / 2.0),
                 )
                 .with_rotation(turn * mirrored(side))
             }
@@ -144,8 +146,11 @@ impl Panel {
                     .with_rotation(mirrored(side))
             }
             Panel::Slat(height) => {
+                // All end up inside the lintel, clear of its underside and, as seen through a glass
+                // wall, of its ends.
                 let hidden = HEIGHT + LINTEL / 4.0;
-                Transform::from_xyz(0.0, (height + open * HEIGHT).min(hidden), 0.0)
+                Transform::from_xyz(0.0, (height + open * hidden).min(hidden), 0.0)
+                    .with_scale(Vec3::new(1.0 - 0.01 * open, 1.0, 1.0))
             }
             Panel::Curtain => Transform::from_xyz(0.0, open * HEIGHT, 0.0)
                 // Never quite flat: a collider needs some height.

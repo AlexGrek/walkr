@@ -94,6 +94,52 @@ fn furniture_overlaps_nothing() {
 }
 
 #[test]
+fn furniture_stands_off_walls_and_other_furniture() {
+    let (mut pieces, mut pushed) = (0, 0);
+    for seed in SEEDS {
+        let (map, _) = build(seed, Mode::ALL[seed as usize % 3]);
+        let apart =
+            |(a, b): (IVec2, IVec2), (c, d): (IVec2, IVec2)| a.cmpge(d).any() || c.cmpge(b).any();
+        let boxes: Vec<_> = (map.furniture.iter())
+            .map(|it| (it, it.bounds(&map)))
+            .collect();
+        for (i, &(it, (from, to))) in boxes.iter().enumerate() {
+            pieces += 1;
+            pushed += usize::from(it.walls(&map).next().is_some());
+            // A tile is 20 half voxels wide.
+            let tiles = building::Area {
+                low: from.div_euclid(IVec2::splat(20)),
+                high: (to - 1).div_euclid(IVec2::splat(20)),
+            };
+            for at in tiles.tiles() {
+                let tile = map.tile(at, it.height).expect("a floor below it");
+                for side in DIRECTIONS.into_iter().filter(|&side| tile.has_wall(side)) {
+                    let (low, high) = (at * 20, at * 20 + 20);
+                    let wall = (low.max(low + side * 16), high.min(high + side * 16));
+                    assert!(apart((from, to), wall), "seed {seed}: {it:?} in a wall");
+                }
+            }
+            for &(other, bounds) in &boxes[..i] {
+                let clear = other.height != it.height || apart((from, to), bounds);
+                assert!(clear, "seed {seed}: {it:?} in {other:?}");
+            }
+        }
+    }
+    println!("{pieces} pieces, {pushed} at a wall");
+    assert!(pushed > 1000, "{pushed}");
+}
+
+#[test]
+fn models_draw_no_back_faces() {
+    // They would flicker through the walls and floors that they touch.
+    for entry in std::fs::read_dir("assets/models").unwrap() {
+        let path = entry.unwrap().path();
+        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        assert!(!text.contains("\"doubleSided\":true"), "{}", path.display());
+    }
+}
+
+#[test]
 fn buildings_are_closed_up_to_the_roof() {
     for seed in SEEDS {
         let (map, _) = build(seed, Mode::ALL[seed as usize % 3]);

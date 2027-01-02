@@ -4,7 +4,10 @@
 use bevy::{platform::collections::HashSet, prelude::*};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
 
-use super::{District, Entrances, Furniture, Plot, furniture::Kind};
+use super::{
+    District, Entrances, Furniture, Plot,
+    furniture::{Kind, WALL},
+};
 use crate::world::{
     doors::MODELS,
     generator::{BLOCK, Square},
@@ -110,6 +113,8 @@ pub struct Site<'a> {
     keep: HashSet<(IVec2, i32)>,
     /// Furniture, and the gaps beside it that are too narrow for the player.
     narrow: HashSet<(IVec2, i32)>,
+    /// Index of its first furniture in the map.
+    first: usize,
 }
 
 impl<'a> Site<'a> {
@@ -136,6 +141,7 @@ impl<'a> Site<'a> {
                 })
             })
             .collect();
+        let first = map.furniture.len();
         Self {
             rng,
             map,
@@ -145,6 +151,7 @@ impl<'a> Site<'a> {
             floors,
             keep: HashSet::new(),
             narrow: HashSet::new(),
+            first,
         }
     }
 
@@ -522,6 +529,72 @@ impl<'a> Site<'a> {
         self.narrow.extend(blocked.tiles().map(|at| (at, height)));
         self.structure.furnish(low, high, height, top);
         self.map.furniture.push(furniture);
+        true
+    }
+
+    /// Takes away the furniture that has no room to stand off its wall, because of a neighbour or
+    /// because the way past it gets too narrow. Comes last, so that it changes nothing else of a
+    /// seed; for the same reason the tiles stay taken.
+    pub fn settle(&mut self) {
+        let mut i = self.first;
+        while let Some(&it) = self.map.furniture.get(i) {
+            if it.walls(self.map).next().is_none() || self.fits_off_walls(i, it) {
+                i += 1;
+            } else {
+                self.map.furniture.remove(i);
+            }
+        }
+    }
+
+    fn fits_off_walls(&mut self, index: usize, it: Furniture) -> bool {
+        let (low, high) = it.tiles();
+        let (from, to) = it.bounds(self.map);
+        // From the piece to the edge of its tiles, in half voxels.
+        let spare = |side: IVec2| {
+            let (low, high) = (from - low * 20, (high + 1) * 20 - to);
+            if side.element_sum() > 0 { high } else { low }.dot(side.abs())
+        };
+        // Between two walls it has nowhere to go.
+        if it.walls(self.map).any(|side| spare(side) < WALL) {
+            return false;
+        }
+        let mut others = self.map.furniture.iter().enumerate();
+        if others.any(|(i, other)| {
+            let (low, high) = other.bounds(self.map);
+            i != index && other.height == it.height && low.cmplt(to).all() && high.cmpgt(from).all()
+        }) {
+            return false;
+        }
+        for side in DIRECTIONS.into_iter().filter(|&side| spare(side) < 0) {
+            // It reaches into the next tiles, which must stay wide enough to walk past.
+            let mut narrow = false;
+            for at in (Area { low, high }).edge(side).tiles() {
+                let step = |at: IVec2| {
+                    let tile = self.map.tile(at, it.height)?;
+                    self.map.walkable(at, tile, side)
+                };
+                let next = at + side;
+                if step(at).is_none_or(|tile| tile.stairs.is_some())
+                    || self.keep.contains(&(next, it.height))
+                {
+                    return false;
+                }
+                narrow |= step(next).is_none_or(|tile| {
+                    self.structure
+                        .fills(next + side, tile.height, tile.height + 1)
+                });
+            }
+            if narrow {
+                let wide = Area {
+                    low: low + side.min(IVec2::ZERO),
+                    high: high + side.max(IVec2::ZERO),
+                };
+                if !self.can_pass(wide, it.height, true) {
+                    return false;
+                }
+                self.narrow.extend(wide.tiles().map(|at| (at, it.height)));
+            }
+        }
         true
     }
 

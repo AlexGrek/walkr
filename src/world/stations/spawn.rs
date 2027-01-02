@@ -102,7 +102,11 @@ pub(super) fn spawn_stations(
         ));
         body.with_children(|parts| {
             let outside = Vec3::new(cab::WIDTH, cab::HEIGHT + cab::VOXEL, cab::DEPTH);
-            parts.spawn(model(file, outside));
+            // A little above and around the ground that it stands in, or they would flicker.
+            parts.spawn((
+                model(file, outside),
+                Transform::from_xyz(0.0, 0.003, 0.0).with_scale(Vec3::splat(1.002)),
+            ));
             for leaf in [-1.0, 1.0].map(Leaf) {
                 parts.spawn((
                     leaf,
