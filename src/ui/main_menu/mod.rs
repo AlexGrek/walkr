@@ -14,7 +14,7 @@ use bevy::{
 use crate::{
     core::{session::GamePhase, settings::Settings},
     player::LifeState,
-    world::{MapPart, Mode, WorldConfig},
+    world::{Mode, WorldConfig},
 };
 
 use super::{fps::FpsDisplay, pause::PauseState};
@@ -60,10 +60,8 @@ pub(super) fn return_to_main_menu(
     mut pause: ResMut<NextState<PauseState>>,
     mut life: ResMut<NextState<LifeState>>,
     mut focus: ResMut<InputFocus>,
-    mut commands: Commands,
 ) {
     focus.clear();
-    commands.remove_resource::<MapPart>();
     pause.set(PauseState::Running);
     life.set(LifeState::Alive);
     phase.set(GamePhase::Menu);

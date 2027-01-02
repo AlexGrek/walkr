@@ -203,17 +203,41 @@ fn navigate_buttons(
     }
 }
 
-fn restart(_: On<Activate>, mut next: ResMut<NextState<LifeState>>) {
-    next.set(LifeState::Respawning);
+fn restart(
+    _: On<Activate>,
+    phase: Option<ResMut<NextState<GamePhase>>>,
+    mut life: ResMut<NextState<LifeState>>,
+    mut focus: ResMut<InputFocus>,
+) {
+    focus.clear();
+    if let Some(mut phase) = phase {
+        life.set(LifeState::Alive);
+        phase.set(GamePhase::Loading);
+    } else {
+        life.set(LifeState::Respawning);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
+    use avian3d::prelude::PhysicsPlugins;
+    use bevy::{
+        state::app::StatesPlugin, time::TimeUpdateStrategy, world_serialization::WorldAsset,
+    };
 
     use super::*;
+    use crate::{
+        input::PlayerInput,
+        interaction::{Focus, Interact},
+        objective::{Objective, ObjectivePlugin},
+        world::{
+            MapPart, Mode, WorldConfig, WorldPlugin,
+            doors::{Door, DoorsPlugin},
+            map::HyperMap,
+        },
+    };
 
     fn app() -> App {
         let mut app = App::new();
@@ -230,7 +254,6 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputFocus>()
             .set(window, FocusCause::Navigated);
-        app.update();
         app
     }
 
@@ -257,6 +280,17 @@ mod tests {
             .iter(app.world())
             .find_map(|(entity, button)| (*button == action).then_some(entity))
             .unwrap()
+    }
+
+    fn wait_for_city(app: &mut App) {
+        for _ in 0..600 {
+            app.update();
+            if *app.world().resource::<State<GamePhase>>().get() == GamePhase::Playing {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("city did not finish loading");
     }
 
     #[test]
@@ -309,6 +343,77 @@ mod tests {
             app.world_mut().query::<&Drip>().iter(app.world()).count(),
             0
         );
+    }
+
+    #[test]
+    fn restart_rebuilds_the_same_map_with_fresh_state() {
+        let part =
+            MapPart::from_toml(include_str!("../../tools/debug_maps/door_room.toml")).unwrap();
+        let mut app = app();
+        app.insert_state(GamePhase::Loading)
+            .insert_resource(WorldConfig {
+                seed: 1,
+                mode: Mode::Floating,
+            })
+            .insert_resource(part.clone())
+            .init_resource::<PlayerInput>()
+            .init_resource::<Focus>()
+            .add_plugins((
+                TransformPlugin,
+                AssetPlugin::default(),
+                bevy::mesh::MeshPlugin,
+                PhysicsPlugins::default(),
+                WorldPlugin,
+                DoorsPlugin,
+                ObjectivePlugin,
+            ))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .init_asset::<WorldAsset>()
+            .add_message::<Interact>();
+        app.finish();
+        wait_for_city(&mut app);
+
+        let world = app.world_mut();
+        let original_map = MapPart::from(world.resource::<HyperMap>());
+        let mut doors = world.query::<(Entity, &Door)>();
+        let (old_door, door) = doors.single(world).unwrap();
+        let doorway = door.way;
+        world.write_message(Interact(old_door));
+        world.resource_mut::<Objective>().hacked = true;
+        for _ in 0..12 {
+            app.update();
+        }
+        assert!(app.world().get::<Door>(old_door).unwrap().is_passable());
+
+        die(&mut app);
+        for _ in 0..12 {
+            app.update();
+        }
+        let restart = button(&mut app, DeathAction::Restart);
+        app.world_mut().trigger(Activate { entity: restart });
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<GamePhase>>().get(),
+            GamePhase::Loading
+        );
+        assert!(app.world().get_entity(old_door).is_err());
+        assert!(app.world().get_entity(restart).is_err());
+
+        wait_for_city(&mut app);
+        let world = app.world();
+        assert_eq!(
+            *world.resource::<State<LifeState>>().get(),
+            LifeState::Alive
+        );
+        let config = world.resource::<WorldConfig>();
+        assert_eq!((config.seed, config.mode), (1, Mode::Floating));
+        assert_eq!(*world.resource::<MapPart>(), part);
+        assert_eq!(MapPart::from(world.resource::<HyperMap>()), original_map);
+        assert!(!world.resource::<Objective>().hacked);
+        let (_, door) = doors.single(world).unwrap();
+        assert_eq!(door.way, doorway);
+        assert!(!door.is_passable());
     }
 
     #[test]

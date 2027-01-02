@@ -83,7 +83,15 @@ fn play(app: &mut App, steps: VecDeque<Step>) {
         measured: Duration::ZERO,
         measured_frames: 0,
     })
-    .add_systems(OnExit(GamePhase::Playing), stop_script)
+    .add_systems(
+        OnExit(GamePhase::Playing),
+        stop_script.run_if(not(in_state(GamePhase::Loading))),
+    )
+    .add_systems(
+        OnEnter(GamePhase::Playing),
+        (|mut script: ResMut<Script>| script.last_run = Instant::now())
+            .run_if(resource_exists::<Script>),
+    )
     .add_systems(
         First,
         // Frame counts start with the city, however long it takes to build.
@@ -235,6 +243,7 @@ fn set_free_camera(world: &mut World, view: Option<Transform>) {
         world.spawn((
             Name::new("Free camera"),
             FreeCamera,
+            DespawnOnExit(GamePhase::Playing),
             Camera3d::default(),
             fog,
             // The UI would otherwise stay on the inactive camera.

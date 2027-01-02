@@ -96,13 +96,17 @@ impl Plugin for WorldPlugin {
     }
 }
 
-fn clear_world(mut commands: Commands) {
+fn clear_world(mut commands: Commands, phase: Option<Res<State<GamePhase>>>) {
     commands.remove_resource::<HyperMap>();
     commands.remove_resource::<Structure>();
     commands.remove_resource::<DeathHeight>();
-    commands.remove_resource::<WorldConfig>();
     commands.remove_resource::<Stations>();
     commands.remove_resource::<SpawnPoint>();
+    // On exit, the state already holds the destination. Restart reloads these same inputs.
+    if phase.is_none_or(|phase| *phase.get() != GamePhase::Loading) {
+        commands.remove_resource::<WorldConfig>();
+        commands.remove_resource::<MapPart>();
+    }
 }
 
 /// The map and everything drawn or collided from it, built off the main thread.
