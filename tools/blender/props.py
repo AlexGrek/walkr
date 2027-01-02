@@ -1,7 +1,8 @@
 # Voxel props -> assets/models/{trash_can,toilet,hydrant,table}.glb and the pipe segments
 # pipe{,2}_{straight,elbow,end}.glb (10x10x10 cell, origin at its centre) and the power grid models
 # electric_{box,panel}, pole, pole_transformer, transformer_pad (sizes must match src/world/power/mod.rs),
-# and the door_* leaves (10x26) and shutter slats (20x2).
+# and the door_* leaves (10x26) and shutter slats (20x2), and the cab/shaft/rail/call_post/server set:
+# cab_elevator, cab_monorail, cab_door, elevator_shaft, monorail_rail, call_post, server.
 # Axes after export: voxel x = Bevy +X, voxel z = Bevy +Y (up), voxel y = Bevy -Z, so the FRONT (+Z in
 # Bevy) is voxel y=0 and the back is the highest y. Default origin = footprint centre at the feet.
 # Run: blender -b --factory-startup -P props.py
@@ -294,3 +295,124 @@ slat("door_garage", [(0.36, 0.065, 0.030, 1), (0.22, 0.040, 0.020, 1), (0.29, 0.
      lambda x, z: 2 if (x, z) in ((3, 0), (4, 0), (13, 1), (17, 0)) else 1 - z)
 slat("door_grille", [(0.065, 0.072, 0.082, 1), GLASS],
      lambda x, z: int(z == 1 and x % 4 in (1, 2)))
+
+
+# Cabs, shaft, rail, call post and server. Cab 30x20x30, origin at the middle of the floor's top face.
+def cab(name, colors, body, trim, hitch, glass=None, hanger=None):
+    """body(x, y, z) -> colour index for a wall/roof voxel. The doorway x 8..21, z 1..26 stays empty."""
+    vox = {}
+    box(vox, trim, range(30), range(20), (0,))  # floor
+    for z in range(1, 30):
+        for x in range(30):
+            for y in range(20):
+                wall = z == 29 or y == 19 or x in (0, 29) or (y == 0 and (x < 8 or x > 21 or z >= 27))
+                if wall:
+                    vox[(x, y, z)] = body(x, y, z)
+    box(vox, 4, range(19, 22), (18,), range(11, 14))  # call panel: button colour, dark display row above
+    box(vox, 3, range(19, 22), (18,), (14,))
+    if glass is not None:  # window bands inside the wall voxels
+        for z in range(12, 23):
+            for y in range(2, 18):
+                if y % 6 != 1:
+                    vox[(0, y, z)] = vox[(29, y, z)] = glass
+            for x in range(2, 28):
+                if x % 6 != 1 and not (19 <= x <= 21 and z <= 14):
+                    vox[(x, 19, z)] = glass
+    if hanger:
+        hanger(vox)
+    else:
+        box(vox, hitch, range(13, 17), range(8, 12), (30, 31))
+    export(name, vox, colors, 30, 20, origin=(15, 10, 1))
+
+
+# 0 brushed steel, 1 lighter brushed steel, 2 dark trim, 3 display, 4 button, 5 hazard yellow
+ELEV = [(0.50, 0.52, 0.55, 1), (0.58, 0.60, 0.63, 1), (0.09, 0.10, 0.115, 1), (0.05, 0.08, 0.09, 1),
+        (1.00, 0.55, 0.05, 1), (0.85, 0.65, 0.05, 1)]
+
+
+def elev_body(x, y, z):
+    if z in (1, 28, 29) or x in (0, 29) and y in (0, 19) or (y == 0 and x in (7, 22)):
+        return 2
+    if y == 0 and z == 27:
+        return 5 if x % 4 < 2 else 2  # hazard stripe on the lintel
+    return x // 3 % 2
+
+
+cab("cab_elevator", ELEV, elev_body, 2, 2)
+
+# 0 white hull, 1 blue stripe, 2 dark trim, 3 display, 4 button, 5 glass, 6 hanger steel
+MONO = [(0.78, 0.80, 0.82, 1), (0.10, 0.30, 0.55, 1), (0.10, 0.11, 0.13, 1), (0.05, 0.08, 0.09, 1),
+        (0.20, 1.00, 0.45, 1), (0.30, 0.60, 0.75, 0.45), (0.30, 0.32, 0.35, 1)]
+
+
+def mono_body(x, y, z):
+    if z in (1, 28, 29) or x in (0, 29) and y in (0, 19) or (y == 0 and x in (7, 22)):
+        return 2
+    return 1 if z in (5, 6) else 0
+
+
+def mono_hanger(vox):
+    box(vox, 6, range(13, 17), range(8, 12), (30, 31, 32))
+    box(vox, 2, range(13, 17), range(8, 12), (32,))
+
+
+cab("cab_monorail", MONO, mono_body, 2, 6, glass=5, hanger=mono_hanger)
+
+# Sliding cab door leaf 7x1x26: brushed steel with a dark edge and a handle groove.
+DOOR = [(0.55, 0.57, 0.60, 1), (0.42, 0.44, 0.47, 1), (0.08, 0.09, 0.10, 1)]
+export("cab_door", {(x, 0, z): 2 if x == 6 or z in (0, 25) else 2 if x == 5 and 10 <= z <= 14
+                    else x % 2 for x in range(7) for z in range(26)}, DOOR, 7, 1)
+
+# Elevator shaft segment 34x22x10 (open frame), origin on the cab's centre line at the bottom.
+SHAFT = [(0.30, 0.32, 0.35, 1), (0.14, 0.15, 0.17, 1), (0.85, 0.65, 0.05, 1)]
+vox = {}
+for x in (0, 32):
+    for y in (0, 20):
+        box(vox, 0, range(x, x + 2), range(y, y + 2), range(10))
+box(vox, 1, range(34), (20, 21), (0, 1))
+for x in (0, 32):
+    box(vox, 1, range(x, x + 2), range(22), (0, 1))
+for x in (0, 32):
+    for y in (0, 20):
+        vox[(x, y, 5)] = 2  # rivet marks on the outer corner
+export("elevator_shaft", vox, SHAFT, 34, 22, origin=(17, 10, 0))
+
+# Monorail rail segment 10x4x3 origin (5, 2, 0): concrete-grey beam, dark running groove, joint at x=0.
+RAIL = [(0.40, 0.41, 0.43, 1), (0.10, 0.11, 0.12, 1), (0.60, 0.62, 0.65, 1)]
+vox = {}
+box(vox, 0, range(10), range(4), range(3))
+box(vox, 1, range(10), (1, 2), (2,))
+box(vox, 2, range(10), (0, 3), (2,))
+box(vox, 1, (0,), range(4), range(3))
+export("monorail_rail", vox, RAIL, 10, 4, origin=(5, 2, 0))
+
+# Call post 4x3x13: slim post, panel on the front face (y=0) with a button and a lit screen.
+POST = [(0.20, 0.22, 0.25, 1), (0.08, 0.09, 0.10, 1), (1.00, 0.55, 0.05, 1), (0.10, 0.75, 0.85, 1)]
+vox = {}
+box(vox, 0, (1, 2), (1, 2), range(13))
+box(vox, 1, range(4), (0,), range(9, 13))
+box(vox, 2, (1, 2), (0,), (10,))  # call button
+box(vox, 3, (1, 2), (0,), (12,))  # status screen
+export("call_post", vox, POST, 4, 3)
+
+# Server rack 8x6x20: status LEDs and a terminal on the front, vents and cable ports on the back and sides.
+SRV = [(0.07, 0.08, 0.10, 1), (0.16, 0.17, 0.20, 1), (0.10, 1.00, 0.35, 1), (1.00, 0.70, 0.05, 1),
+       (1.00, 0.10, 0.10, 1), (0.10, 0.80, 0.95, 1), (0.95, 0.15, 0.75, 1), (0.02, 0.02, 0.03, 1)]
+vox = {}
+box(vox, 0, range(8), range(6), range(20))
+box(vox, 1, range(8), range(6), (0, 19))  # plinth and cap
+box(vox, 6, range(1, 7), (0,), (19,))  # magenta identification strip
+box(vox, 7, range(1, 7), (0,), range(12, 18))  # terminal bezel
+box(vox, 5, range(2, 6), (0,), range(13, 17))  # screen
+for z in range(2, 11, 2):  # LED rows
+    for x in range(1, 7):
+        vox[(x, 0, z)] = (2, 2, 3, 2, 4, 2)[(x + z) % 6] if (x * 7 + z) % 5 else 3
+for z in range(2, 17, 2):  # side vents
+    for x in (0, 7):
+        box(vox, 7, (x,), range(1, 5), (z,))
+for z in range(2, 11, 2):  # back vents
+    box(vox, 7, range(1, 7), (5,), (z,))
+for x in (1, 3, 5):  # cable ports
+    box(vox, 1, (x, x + 1), (5,), range(13, 17))
+    box(vox, 3, (x,), (5,), (14,))
+export("server", vox, SRV, 8, 6)

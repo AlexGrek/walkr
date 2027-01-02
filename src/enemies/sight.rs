@@ -19,6 +19,10 @@ pub(super) fn exposure(
     center: Vec3,
     height: f32,
 ) -> f32 {
+    // No sampling for far enemies; the margin is for samples that lie off the centre.
+    if eye.translation.distance_squared(center) > (VIEW_RANGE + HEIGHT).powi(2) {
+        return 0.0;
+    }
     // Sample the capsule's upper, lower, and side regions as well as its centre.
     let vertical = Vec3::Y * (0.4 * height);
     let sideways = Vec3::Y

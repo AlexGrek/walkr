@@ -8,6 +8,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use super::{COLUMN_WIDTH, GIANT_WALL, Kind, Member, Structure};
 use crate::{
+    core::session::GamePhase,
     rendering::palette::CityPalette,
     world::{
         Mode, WorldConfig,
@@ -54,6 +55,7 @@ pub fn spawn_structure(
         };
         commands.spawn((
             Name::new(format!("{:?}", member.kind)),
+            DespawnOnExit(GamePhase::Playing),
             Transform::from_translation(member.centre()),
             Mesh3d(meshes.add(mesh(member.kind, size))),
             MeshMaterial3d(material.clone()),
@@ -66,6 +68,7 @@ pub fn spawn_structure(
         let size = Vec3::new(2.0 * WALL_REACH, 2.0 * WALL_REACH, WALL_DEPTH);
         commands.spawn((
             Name::new("Giant wall"),
+            DespawnOnExit(GamePhase::Playing),
             Transform::from_xyz(0.0, 0.0, face - WALL_DEPTH / 2.0),
             RigidBody::Static,
             Collider::cuboid(size.x, size.y, size.z),

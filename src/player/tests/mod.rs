@@ -1,6 +1,8 @@
 //! Runs the real player against real physics, without a window.
 
+mod carry;
 mod city;
+mod grab;
 mod walls;
 
 use std::time::Duration;
@@ -9,10 +11,14 @@ use avian3d::prelude::*;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 
 use super::{
-    Crouch, Energy, HEIGHT, Health, LifeState, LookAngles, Player, PlayerCamera, PlayerPlugin,
-    SPAWN_POINT, Slide,
+    Carry, Crouch, Energy, Grab, HEIGHT, Health, LifeState, LookAngles, Player, PlayerCamera,
+    PlayerPlugin, SPAWN_POINT, Slide, Stats,
 };
-use crate::{input::PlayerInput, world::DeathHeight};
+use crate::{
+    core::settings::{Difficulty, Settings},
+    input::PlayerInput,
+    world::DeathHeight,
+};
 
 fn app() -> App {
     let mut app = empty_app();
@@ -616,7 +622,10 @@ fn gravity(app: &mut App) -> f32 {
 
 /// Drops the player from `height` metres of foot clearance onto the floor and waits for landing.
 fn drop_from(height: f32) -> App {
-    let mut app = app();
+    drop_in(app(), height)
+}
+
+fn drop_in(mut app: App, height: f32) -> App {
     let mut player = app
         .world_mut()
         .query_filtered::<&mut Transform, With<Player>>();
@@ -639,6 +648,13 @@ fn drop_from(height: f32) -> App {
 fn one_level_fall_is_safe() {
     let mut app = drop_from(3.6);
     assert_eq!(life(&app), LifeState::Alive);
+    assert_eq!(health(&mut app), Health::MAX);
+}
+
+#[test]
+fn jumping_down_a_level_from_a_raised_square_is_safe() {
+    // A level, half a layer and the rise of a jump.
+    let mut app = drop_from(3.6 + 0.45 + 0.74);
     assert_eq!(health(&mut app), Health::MAX);
 }
 
@@ -685,7 +701,17 @@ fn two_level_fall_hurts_and_regenerates_after_delay() {
 }
 
 #[test]
-fn damaging_fall_dizzies_and_slows_for_two_seconds() {
+fn falls_hurt_more_on_senior_than_on_junior() {
+    let [junior, senior] = [Difficulty::Junior, Difficulty::Senior].map(|difficulty| {
+        let mut app = app();
+        app.world_mut().resource_mut::<Settings>().difficulty = difficulty;
+        health(&mut drop_in(app, 7.2))
+    });
+    assert!(senior < junior, "junior {junior}, senior {senior}");
+}
+
+#[test]
+fn damaging_fall_dizzies_and_slows_and_recovers_over_two_seconds() {
     let mut app = drop_from(7.2);
     let state = |app: &mut App| {
         let h = app
@@ -698,8 +724,11 @@ fn damaging_fall_dizzies_and_slows_for_two_seconds() {
     let (dizzy, factor) = state(&mut app);
     assert!(dizzy > 0.5 && factor < 0.9, "{dizzy} {factor}");
     run(&mut app, 64);
-    let (half, factor) = state(&mut app);
-    assert!(half < dizzy * 0.6 && factor < 0.9, "{half} {factor}");
+    let (half, mid) = state(&mut app);
+    assert!(
+        half < dizzy * 0.6 && mid > factor && mid < 1.0,
+        "{half} {mid}"
+    );
     run(&mut app, 70);
     assert_eq!(state(&mut app), (0.0, 1.0));
 }

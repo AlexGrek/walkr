@@ -31,6 +31,12 @@ pub struct Interactable {
     pub half_size: Vec3,
 }
 
+/// How far the player has got holding the use action on an [`Interactable`], 0 to 1. The owner of
+/// an interactable that must be held puts it on the same entity and updates it from
+/// `PlayerInput::using`; the prompt draws a bar under its text while it is above 0.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct HoldProgress(pub f32);
+
 /// The interactable the player is looking at, if any.
 #[derive(Resource, Default, Debug)]
 pub struct Focus(pub Option<Entity>);
@@ -59,7 +65,7 @@ impl Plugin for InteractionPlugin {
 }
 
 /// Whether the player is in control: a world exists and the game is neither paused nor over.
-fn active(
+pub(crate) fn active(
     phase: Option<Res<State<GamePhase>>>,
     pause: Res<State<PauseState>>,
     life: Res<State<LifeState>>,

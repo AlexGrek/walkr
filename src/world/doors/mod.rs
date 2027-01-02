@@ -12,7 +12,7 @@ use super::{
     material::{VOXELS, surface},
 };
 use crate::{
-    core::session::game_start,
+    core::session::{GamePhase, game_start},
     interaction::{Interact, Interactable},
     player::Player,
     rendering::{fallback::FallbackBox, palette::CityPalette},
@@ -214,6 +214,7 @@ fn spawn_doors(
         commands
             .spawn((
                 Name::new("Door"),
+                DespawnOnExit(GamePhase::Playing),
                 door,
                 Transform::from_xyz(middle.x, floor, middle.y).with_rotation(
                     Quat::from_rotation_y((way.side.x as f32).atan2(way.side.y as f32)),

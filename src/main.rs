@@ -3,6 +3,7 @@ mod debug;
 mod enemies;
 mod input;
 mod interaction;
+mod objective;
 mod player;
 mod rendering;
 mod ui;
@@ -89,11 +90,14 @@ fn main() -> AppExit {
         }
         app.insert_state(GamePhase::Loading);
     } else {
-        app.insert_state(GamePhase::Menu)
-            .add_plugins(ui::main_menu::MainMenuPlugin { mode: map_mode });
+        app.insert_state(GamePhase::Menu);
     }
 
     app.add_plugins((
+        ui::main_menu::MainMenuPlugin { mode: map_mode },
+        ui::main_menu::MenuGlitchPlugin,
+    ))
+    .add_plugins((
         core::settings::SettingsPlugin,
         ui::pause::PausePlugin,
         ui::death_screen::DeathScreenPlugin,
@@ -112,10 +116,20 @@ fn main() -> AppExit {
     ))
     .add_plugins((
         ui::loading_screen::LoadingScreenPlugin,
+        ui::level_complete::LevelCompletePlugin,
+        rendering::camera_effects::CameraEffectsPlugin,
+        rendering::dizzy::DizzyPlugin,
         ui::fps::FpsPlugin,
         interaction::InteractionPlugin,
         enemies::EnemiesPlugin,
         world::doors::DoorsPlugin,
+        world::stations::StationsPlugin,
+        world::lifts::LiftsPlugin,
+        world::hoists::HoistsPlugin,
+        world::crates::CratesPlugin,
+        world::zones::FurniturePlugin,
+        objective::ObjectivePlugin,
+        objective::scan::ScanPlugin,
     ))
     .run()
 }

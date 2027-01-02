@@ -2,17 +2,18 @@
 
 use std::{thread, time::Duration};
 
-use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+use bevy::{ecs::system::RunSystemOnce, platform::collections::HashMap, time::TimeUpdateStrategy};
 
-use super::sight::{VIEW_RANGE, can_see};
+use super::sight::{VIEW_RANGE, can_see, exposure};
 use super::*;
 use crate::{
+    core::settings::Difficulty,
     input::PlayerInput,
-    player::{PlayerPlugin, RADIUS as PLAYER_RADIUS},
+    player::{PlayerPlugin, RADIUS as PLAYER_RADIUS, SpawnPoint},
     world::{
-        Mode, WorldConfig, WorldPlugin, collider,
+        Mode, WorldConfig, WorldPlugin, block, collider,
         doors::{DoorsPlugin, MODELS},
-        map::{Doorway, Ground, Tile},
+        map::{Doorway, Ground, LEVEL, Tile},
     },
 };
 
@@ -196,6 +197,20 @@ fn stares_for_two_seconds_then_chases_and_kills() {
 }
 
 #[test]
+fn chases_sooner_on_senior_than_on_junior() {
+    let [junior, senior] = [Difficulty::Junior, Difficulty::Senior].map(|difficulty| {
+        let mut app = arena(&[]);
+        app.world_mut().resource_mut::<Settings>().difficulty = difficulty;
+        wait_for(&mut app, Mood::Alert, SECOND);
+        wait_for(&mut app, Mood::Excited, 4 * SECOND)
+    });
+    assert!(
+        senior < junior,
+        "junior {junior} ticks, senior {senior} ticks"
+    );
+}
+
+#[test]
 fn takes_longer_to_chase_a_crouched_player() {
     let mut app = arena(&[]);
     app.world_mut().resource_mut::<PlayerInput>().crouch = true;
@@ -267,6 +282,13 @@ fn sees_only_within_its_range_and_cone() {
                 let filter = SpatialQueryFilter::default();
                 assert_eq!(can_see(&spatial, &filter, &eye, target), seen, "{target}");
             }
+            let filter = SpatialQueryFilter::default();
+            let seen_at = |z| {
+                let center = Vec3::new(0.0, 1.0, z);
+                exposure(&spatial, &filter, &eye, center, 1.8)
+            };
+            assert!(seen_at(-VIEW_RANGE + 0.5) > 0.0);
+            assert_eq!(seen_at(-VIEW_RANGE - 2.0), 0.0);
         })
         .unwrap();
 }
@@ -322,10 +344,14 @@ fn cities_get_repeatable_patrols_away_from_spawn() {
                     .iter(app.world())
                     .map(|enemy| enemy.patrol.clone())
                     .collect();
-                assert_eq!(patrols.len(), 12, "{mode:?}");
+                assert_eq!(patrols.len(), 60, "{mode:?}");
+                let spawn = app
+                    .world()
+                    .get_resource::<SpawnPoint>()
+                    .map_or(Vec2::ZERO, |spawn| spawn.position.xz());
                 for &(at, tile) in patrols.iter().flatten() {
                     let point = hover_point((at, tile));
-                    assert!(point.xz().length() > VIEW_RANGE - PLAYER_RADIUS * 2.0);
+                    assert!(point.xz().distance(spawn) > VIEW_RANGE - PLAYER_RADIUS * 2.0);
                 }
                 // Nothing is nearer than the sphere's surface, on the tiles and between them.
                 let points: Vec<_> = patrols
@@ -344,9 +370,25 @@ fn cities_get_repeatable_patrols_away_from_spawn() {
                     })
                     .unwrap();
                 let map = app.world().resource::<HyperMap>();
-                let again = [(), ()].map(|()| spawn::patrols(map, |_| true, 7));
+                let again = [(), ()].map(|()| spawn::patrols(map, |_| true, 7, spawn));
                 assert_eq!(again[0], again[1]);
             });
         }
     });
+}
+
+#[test]
+fn patrols_spread_over_the_city() {
+    for seed in [1, 2, 3] {
+        let (map, _) = crate::world::build(seed, Mode::Floating);
+        let patrols = spawn::patrols(&map, |_| true, seed, Vec2::ZERO);
+        assert_eq!(patrols.len(), 60, "seed {seed}");
+        let mut cells = HashMap::new();
+        for (at, tile) in patrols.iter().map(|patrol| patrol[0]) {
+            let level = tile.height.div_euclid(LEVEL);
+            *cells.entry((block(at), level)).or_insert(0) += 1;
+        }
+        let most = cells.values().max().unwrap();
+        assert!(*most <= 2, "seed {seed}: {most} in one block");
+    }
 }

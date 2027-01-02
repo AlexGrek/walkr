@@ -20,6 +20,7 @@ impl Plugin for SettingsPlugin {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub sprint: SprintMode,
+    pub difficulty: Difficulty,
 }
 
 /// How the sprint key works.
@@ -29,6 +30,51 @@ pub enum SprintMode {
     #[default]
     Hold,
     Toggle,
+}
+
+/// How hard falls hurt and how fast enemies start a chase.
+#[derive(Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    Junior,
+    #[default]
+    Middle,
+    Senior,
+}
+
+impl Difficulty {
+    pub fn fall_damage_factor(self) -> f32 {
+        match self {
+            Self::Junior => 0.75,
+            Self::Middle => 1.0,
+            Self::Senior => 1.25,
+        }
+    }
+
+    /// Seconds of full exposure before an enemy starts a chase.
+    pub fn chase_time(self) -> f32 {
+        match self {
+            Self::Junior => 2.5,
+            Self::Middle => 2.0,
+            Self::Senior => 1.5,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Junior => Self::Middle,
+            Self::Middle => Self::Senior,
+            Self::Senior => Self::Junior,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Junior => "Difficulty: Junior",
+            Self::Middle => "Difficulty: Middle",
+            Self::Senior => "Difficulty: Senior",
+        }
+    }
 }
 
 fn load() -> Settings {
@@ -65,5 +111,12 @@ mod tests {
         for wrong in ["sprint = \"walk\"", "sprnt = \"hold\"", "sprint ="] {
             assert!(toml::from_str::<Settings>(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn reads_the_difficulty_and_rejects_mistakes() {
+        let settings: Settings = toml::from_str("difficulty = \"senior\"").unwrap();
+        assert_eq!(settings.difficulty, Difficulty::Senior);
+        assert!(toml::from_str::<Settings>("difficulty = \"brutal\"").is_err());
     }
 }

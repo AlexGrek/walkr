@@ -1,5 +1,6 @@
 //! Enemies: glowing spheres that hover over floors and stairs along fixed patrols. One that sees
-//! the player stops and stares; after [`EXCITE_TIME`] it chases them, and catching them is deadly.
+//! the player stops and stares; after the difficulty's chase time it chases them, and catching them
+//! is deadly.
 //! Losing sight of the player, it searches the last place it saw them and then returns.
 
 use std::f32::consts::TAU;
@@ -8,6 +9,7 @@ use avian3d::prelude::*;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
+    core::settings::Settings,
     player::{Crouch, Health, LifeState, Player},
     world::{
         MapCollider,
@@ -27,8 +29,6 @@ mod tests;
 const RADIUS: f32 = 0.25;
 /// Height of the sphere's centre above the floor, in metres.
 const HOVER: f32 = 1.0;
-/// Seconds of full exposure before the chase starts.
-const EXCITE_TIME: f32 = 2.0;
 /// Seconds an enemy looks around where it lost the player, turning once.
 const SEARCH_TIME: f32 = 4.0;
 /// From the sphere's centre to the axis of the player's body. Reaches a player who stands on a
@@ -49,6 +49,7 @@ pub struct EnemiesPlugin;
 impl Plugin for EnemiesPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(spawn::plugin)
+            .init_resource::<Settings>()
             .add_systems(
                 FixedUpdate,
                 act.run_if(in_state(LifeState::Alive).and_then(any_with_component::<Enemy>)),
@@ -111,13 +112,13 @@ impl Enemy {
         }
     }
 
-    fn notice(&mut self, exposure: f32, player_at: Option<Place>, dt: f32) {
+    fn notice(&mut self, exposure: f32, player_at: Option<Place>, chase_time: f32, dt: f32) {
         self.seen = if exposure > 0.0 {
-            (self.seen + exposure * dt).min(EXCITE_TIME)
+            (self.seen + exposure * dt).min(chase_time)
         } else {
             (self.seen - dt).max(0.0)
         };
-        if exposure == 0.0 || (self.chase.is_none() && self.seen < EXCITE_TIME) {
+        if exposure == 0.0 || (self.chase.is_none() && self.seen < chase_time) {
             return;
         }
         // Over a gap the player is nowhere; keep chasing to where they left the floor.
@@ -209,6 +210,7 @@ struct Passable<'w, 's> {
 
 fn act(
     time: Res<Time>,
+    settings: Res<Settings>,
     map: Res<HyperMap>,
     spatial: SpatialQuery,
     player: Single<(Entity, &Position, &Crouch, &mut Health), With<Player>>,
@@ -230,7 +232,7 @@ fn act(
     for (mut enemy, mut transform, mut mood) in &mut enemies {
         let exposure = sight::exposure(&spatial, &filter, &transform, body.0, height);
         let sees = exposure > 0.0;
-        enemy.notice(exposure, player_at, dt);
+        enemy.notice(exposure, player_at, settings.difficulty.chase_time(), dt);
         if enemy.path.is_empty() {
             enemy.plan(find);
         }

@@ -36,10 +36,10 @@ impl Mode {
     /// The smallest and largest block of the city: block x, block y and level.
     pub(super) fn blocks(self) -> (IVec3, IVec3) {
         match self {
-            Mode::Floating => (IVec3::splat(-2), IVec3::splat(2)),
+            Mode::Floating => (IVec3::new(-4, -4, -2), IVec3::new(4, 4, 2)),
             // Along the wall, with the spawn square against it.
-            Mode::Wall => (IVec3::new(-3, 0, -2), IVec3::new(3, 2, 2)),
-            Mode::Ground => (IVec3::new(-2, -2, 0), IVec3::new(2, 2, 4)),
+            Mode::Wall => (IVec3::new(-6, 0, -2), IVec3::new(6, 4, 2)),
+            Mode::Ground => (IVec3::new(-4, -4, 0), IVec3::new(4, 4, 4)),
         }
     }
 }

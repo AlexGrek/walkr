@@ -1,0 +1,18 @@
+# Picks up the small cardboard crate, carries it onto the hoist and rides up. For hoist.toml.
+teleport 0.45 0.95 -1
+look 0 -40
+wait 20
+hold KeyF 1
+wait 40
+look -73.5 0
+wait 20
+hold KeyW 46
+look 0 0
+wait 30
+hold KeyW 32
+look -63 -44
+wait 30
+info
+hold KeyF 1
+wait 260
+info

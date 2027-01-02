@@ -7,10 +7,12 @@ use super::{
     LifeState, Player,
     movement::{follow_ground, jump},
 };
+use crate::core::settings::Settings;
 
-/// One 3.6 m platform drop reaches ~8.3 m/s, so single-level drops deal no damage.
-const SAFE_FALL_SPEED: f32 = 9.0;
-/// Three 3.6 m platform levels (10.8 m) reach ~14.4 m/s and are lethal.
+/// Reached by falling 5.1 m: jumping down one platform level (3.6 m), even from a square raised by
+/// half a layer, does no harm.
+pub(super) const SAFE_FALL_SPEED: f32 = 10.0;
+/// Three 3.6 m platform levels (10.8 m) reach ~14.4 m/s: lethal, except on junior.
 const LETHAL_FALL_SPEED: f32 = 14.0;
 /// Seconds without taking damage before health begins regenerating.
 const REGEN_DELAY: f32 = 4.0;
@@ -25,7 +27,7 @@ const MIN_DIZZY_POWER: f32 = 0.2;
 const DIZZY_SLOWDOWN: f32 = 0.5;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<Settings>().add_systems(
         FixedUpdate,
         (
             track_fall_before_ground.before(follow_ground),
@@ -58,17 +60,14 @@ impl Health {
         self.dizzy_power * self.dizzy_left / DIZZY_SECONDS
     }
 
-    /// Multiplier on target speed: full penalty for [`DIZZY_SECONDS`], then none.
+    /// Multiplier on target speed: full penalty right after the fall, easing back to 1 with
+    /// [`Self::dizziness`] over [`DIZZY_SECONDS`].
     pub fn speed_factor(&self) -> f32 {
-        if self.dizzy_left > 0.0 {
-            1.0 - DIZZY_SLOWDOWN * self.dizzy_power
-        } else {
-            1.0
-        }
+        1.0 - DIZZY_SLOWDOWN * self.dizziness()
     }
 
-    fn land(&mut self, impact_speed: f32) {
-        let amount = fall_damage(impact_speed);
+    fn land(&mut self, impact_speed: f32, factor: f32) {
+        let amount = fall_damage(impact_speed) * factor;
         if amount > 0.0 {
             self.damage(amount);
             self.dizzy_left = DIZZY_SECONDS;
@@ -109,6 +108,7 @@ fn fall_damage(impact_speed: f32) -> f32 {
 /// Compares airborne downward speed before [`follow_ground`] runs. Avian's contact solver runs in
 /// `FixedPostUpdate`, so a hard landing can zero `velocity.y` before the next tick sees ground.
 fn track_fall_before_ground(
+    settings: Res<Settings>,
     player: Single<(&LinearVelocity, &GravityScale, &mut Health), With<Player>>,
 ) {
     let (velocity, gravity, mut health) = player.into_inner();
@@ -116,7 +116,7 @@ fn track_fall_before_ground(
         let downward = (-velocity.y).max(0.0);
         if downward < health.falling_speed {
             let impact = health.falling_speed - downward;
-            health.land(impact);
+            health.land(impact, settings.difficulty.fall_damage_factor());
         }
         health.falling_speed = downward;
     } else {
@@ -128,6 +128,7 @@ fn track_fall_before_ground(
 /// health, and regenerates health after [`REGEN_DELAY`] seconds without damage.
 fn finish_landing_and_regenerate(
     time: Res<Time>,
+    settings: Res<Settings>,
     mut next_life: ResMut<NextState<LifeState>>,
     player: Single<(&Transform, &LinearVelocity, &GravityScale, &mut Health), With<Player>>,
 ) {
@@ -135,7 +136,7 @@ fn finish_landing_and_regenerate(
     if gravity.0 == 0.0 && health.falling_speed > 0.0 {
         let post_downward = (-velocity.y).max(0.0);
         let impact = (health.falling_speed - post_downward).max(0.0);
-        health.land(impact);
+        health.land(impact, settings.difficulty.fall_damage_factor());
         health.falling_speed = 0.0;
     }
 

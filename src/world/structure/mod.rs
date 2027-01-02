@@ -8,7 +8,7 @@
 
 pub(super) mod spawn;
 
-use bevy::prelude::*;
+use bevy::{platform::collections::HashMap, prelude::*};
 
 use super::{
     generator::{BLOCK, Square},
@@ -94,6 +94,13 @@ pub struct Structure {
     /// The squares, then the streets, in the order they were built.
     pub parts: Vec<Part>,
     pub members: Vec<Member>,
+    /// Space kept free for something else, such as an elevator shaft: corner tiles (both
+    /// inclusive), bottom and top. Not members, so nothing is built for them.
+    pub reserved: Vec<(IVec2, IVec2, i32, i32)>,
+    /// Space that furniture takes up, like `reserved`.
+    pub furnished: Vec<(IVec2, IVec2, i32, i32)>,
+    /// Bottom and top of everything above, by column.
+    filled: HashMap<IVec2, Vec<(i32, i32)>>,
     /// Whether the giant wall fills everything beyond [`GIANT_WALL`].
     walled: bool,
 }
@@ -121,13 +128,19 @@ impl Structure {
             Mode::Wall => structure.lay_pylons(squares, &loads),
             Mode::Ground => structure.raise_columns(squares, loads),
         }
+        for i in 0..structure.members.len() {
+            let member = &structure.members[i];
+            let (from, to, low, high) = (member.from, member.to, member.low, member.high);
+            structure.fill(from, to, low, high);
+        }
         structure
     }
 
     /// Two pylons per column of blocks and level, from the giant wall to the farthest square there.
     fn lay_pylons(&mut self, squares: &[Square], loads: &[u32]) {
         let (first, last) = Mode::Wall.blocks();
-        for level in first.z..=last.z {
+        // A roof may lie a level above the last one.
+        for level in first.z..=last.z + 1 {
             for x in first.x..=last.x {
                 let carried: Vec<usize> = (0..squares.len())
                     .filter(|&i| (squares[i].node.x, squares[i].node.z) == (x, level))
@@ -209,12 +222,35 @@ impl Structure {
         }
     }
 
-    /// Whether a member or the giant wall takes up any of this column between two heights.
+    /// Keeps a box of columns free between two heights; [`Self::fills`] reports it from then on.
+    pub fn reserve(&mut self, from: IVec2, to: IVec2, low: i32, high: i32) {
+        self.reserved.push((from.min(to), from.max(to), low, high));
+        self.fill(from.min(to), from.max(to), low, high);
+    }
+
+    /// Like [`Self::reserve`], for furniture.
+    pub fn furnish(&mut self, from: IVec2, to: IVec2, low: i32, high: i32) {
+        self.furnished.push((from, to, low, high));
+        self.fill(from, to, low, high);
+    }
+
+    fn fill(&mut self, from: IVec2, to: IVec2, low: i32, high: i32) {
+        for y in from.y..=to.y {
+            for x in from.x..=to.x {
+                let column = self.filled.entry(IVec2::new(x, y)).or_default();
+                column.push((low, high));
+            }
+        }
+    }
+
+    /// Whether a member, a reserved box, furniture or the giant wall takes up any of this column between two
+    /// heights.
     pub fn fills(&self, at: IVec2, low: i32, high: i32) -> bool {
         self.walled && at.y < GIANT_WALL
-            || self.members.iter().any(|member| {
-                at == at.clamp(member.from, member.to) && member.low < high && low < member.high
-            })
+            || self
+                .filled
+                .get(&at)
+                .is_some_and(|column| column.iter().any(|&(l, h)| l < high && low < h))
     }
 
     /// The tiles that members stand on, as column and height.

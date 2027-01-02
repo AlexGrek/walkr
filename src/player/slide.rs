@@ -37,7 +37,7 @@ pub(super) fn slide(
     let speed = velocity.xz().length();
     slide.active = crouch.active
         && if slide.active {
-            speed > settings.walk_speed * crouch.speed_scale()
+            speed > settings.walk_speed * crouch.speed_scale(settings)
         } else {
             input.crouch
                 && is_grounded(hits, settings)

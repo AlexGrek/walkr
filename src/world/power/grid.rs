@@ -15,6 +15,8 @@ pub struct Grid {
     on: Vec<bool>,
     intact: Vec<bool>,
     energized: Vec<bool>,
+    /// The areas that a live box or panel feeds.
+    live_areas: HashSet<u32>,
     kinds: Vec<Kind>,
     areas: Vec<Option<u32>>,
     /// Each fixture's junctions; all are joined inside the fixture.
@@ -90,6 +92,7 @@ impl Grid {
             on: vec![true; count],
             intact: vec![true; power.wires.len()],
             energized: vec![false; count],
+            live_areas: HashSet::new(),
             kinds: power.fixtures.iter().map(|f| f.kind).collect(),
             areas: power.fixtures.iter().map(|f| f.area).collect(),
             fixture_junctions,
@@ -116,6 +119,11 @@ impl Grid {
     /// Powered and switched on: a lamp glows, a box feeds its area.
     pub fn live(&self, fixture: usize) -> bool {
         self.energized[fixture] && self.on[fixture]
+    }
+
+    /// Whether something live feeds this area.
+    pub fn area_live(&self, area: u32) -> bool {
+        self.live_areas.contains(&area)
     }
 
     pub fn set_on(&mut self, fixture: usize, on: bool) {
@@ -160,13 +168,17 @@ impl Grid {
             self.energized[f] =
                 self.is_transformer(f) || self.fixture_junctions[f].iter().any(|&j| seen[j]);
         }
-        let live_areas: HashSet<u32> = (0..self.kinds.len())
-            .filter(|&f| matches!(self.kinds[f], Kind::Box | Kind::Panel) && self.live(f))
+        self.live_areas = (0..self.kinds.len())
+            .filter(|&f| matches!(self.kinds[f], Kind::Box | Kind::Panel | Kind::MainPanel))
+            .filter(|&f| self.live(f))
             .filter_map(|f| self.areas[f])
             .collect();
         for f in 0..self.kinds.len() {
-            if matches!(self.kinds[f], Kind::ShortLight | Kind::CeilingLight) {
-                self.energized[f] = self.areas[f].is_some_and(|a| live_areas.contains(&a));
+            if matches!(
+                self.kinds[f],
+                Kind::ShortLight | Kind::CeilingLight | Kind::RoomLight | Kind::HallLight
+            ) {
+                self.energized[f] = self.areas[f].is_some_and(|a| self.area_live(a));
             }
         }
     }

@@ -24,6 +24,8 @@ fn a_whole_city_survives_being_written_and_read() {
         let read = MapPart::from_toml(&text).unwrap().map().unwrap();
         assert_eq!(sorted(&read), sorted(&map), "{mode:?}");
         assert_eq!(read.doors, map.doors, "{mode:?}");
+        assert_eq!(read.furniture, map.furniture, "{mode:?}");
+        assert_eq!(read.lifts, map.lifts, "{mode:?}");
     }
 }
 

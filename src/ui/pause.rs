@@ -7,11 +7,19 @@ use bevy::{
     window::WindowFocused,
 };
 
-use crate::{core::session::game_is_playing, debug::Script};
+use crate::{
+    core::session::{GamePhase, game_is_playing},
+    debug::Script,
+    player::Stats,
+};
 
-use super::fps::{FpsDisplay, toggle_fps};
+use super::{
+    fps::{FpsDisplay, toggle_fps},
+    main_menu::return_to_main_menu,
+};
 
 const BACKDROP: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
+const MUTED: Color = Color::srgb(0.65, 0.68, 0.75);
 pub(crate) const BUTTON: Color = Color::srgb(0.15, 0.16, 0.2);
 pub(crate) const BUTTON_FOCUSED: Color = Color::srgb(0.2, 0.4, 0.75);
 
@@ -21,6 +29,7 @@ impl Plugin for PausePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<PauseState>()
             .init_resource::<FpsDisplay>()
+            .init_resource::<Stats>()
             .add_systems(OnEnter(PauseState::Paused), (pause_time, spawn_menu))
             .add_systems(OnExit(PauseState::Paused), (unpause_time, clear_focus))
             .add_systems(
@@ -50,11 +59,12 @@ pub enum PauseState {
 enum MenuAction {
     Resume,
     ToggleFps,
+    MainMenu,
     Quit,
 }
 
 impl MenuAction {
-    const ALL: [Self; 3] = [Self::Resume, Self::ToggleFps, Self::Quit];
+    const ALL: [Self; 4] = [Self::Resume, Self::ToggleFps, Self::MainMenu, Self::Quit];
 }
 
 fn toggle_pause(
@@ -97,7 +107,13 @@ fn clear_focus(mut focus: ResMut<InputFocus>) {
     focus.clear();
 }
 
-fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>, fps: Res<FpsDisplay>) {
+fn spawn_menu(
+    mut commands: Commands,
+    mut focus: ResMut<InputFocus>,
+    fps: Res<FpsDisplay>,
+    stats: Res<Stats>,
+    phase: Option<Res<State<GamePhase>>>,
+) {
     let menu = commands
         .spawn((
             Name::new("Pause menu"),
@@ -123,10 +139,16 @@ fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>, fps: Res<Fp
         ))
         .id();
 
-    for action in MenuAction::ALL {
+    commands.spawn((ChildOf(menu), stats_panel(*stats)));
+
+    for action in MenuAction::ALL
+        .into_iter()
+        .filter(|action| *action != MenuAction::MainMenu || phase.is_some())
+    {
         let label = match action {
             MenuAction::Resume => "Resume",
             MenuAction::ToggleFps => fps.label(),
+            MenuAction::MainMenu => "Main Menu",
             MenuAction::Quit => "Quit",
         };
         let mut button = commands.spawn((action, ChildOf(menu), menu_button(label)));
@@ -139,11 +161,58 @@ fn spawn_menu(mut commands: Commands, mut focus: ResMut<InputFocus>, fps: Res<Fp
             MenuAction::ToggleFps => {
                 button.observe(toggle_fps);
             }
+            MenuAction::MainMenu => {
+                button.observe(return_to_main_menu);
+            }
             MenuAction::Quit => {
                 button.observe(quit);
             }
         }
     }
+}
+
+/// One row per stat: its name, its value and what it does.
+fn stats_panel(stats: Stats) -> impl Bundle {
+    let row = |name: &str, value: u8, effect: &str| {
+        let cell = |text: String, width: f32, color: Color| {
+            (
+                Text::new(text),
+                TextFont::from_font_size(18.0),
+                TextColor(color),
+                Node {
+                    width: px(width),
+                    ..default()
+                },
+            )
+        };
+        (
+            Node {
+                column_gap: px(12),
+                ..default()
+            },
+            children![
+                cell(name.to_string(), 100.0, Color::WHITE),
+                cell(format!("{value} / {}", Stats::MAX), 80.0, Color::WHITE),
+                cell(effect.to_string(), 340.0, MUTED),
+            ],
+        )
+    };
+    (
+        Name::new("Stats"),
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(6),
+            padding: UiRect::axes(px(20), px(14)),
+            border_radius: BorderRadius::all(px(8)),
+            ..default()
+        },
+        BackgroundColor(BACKDROP),
+        children![
+            row("Agility", stats.agility, "Jump height and edge reach"),
+            row("Strength", stats.strength, "Throwing force"),
+            row("Speed", stats.speed, "Sprinting and crouching speed"),
+        ],
+    )
 }
 
 /// A menu button: the `Button` widget, the shared look and a label.
@@ -167,12 +236,12 @@ fn resume(_: On<Activate>, mut next: ResMut<NextState<PauseState>>) {
     next.set(PauseState::Running);
 }
 
-fn quit(_: On<Activate>, mut exit: MessageWriter<AppExit>) {
+pub(super) fn quit(_: On<Activate>, mut exit: MessageWriter<AppExit>) {
     exit.write(AppExit::Success);
 }
 
 /// Mouse, keyboard and gamepad share one highlight: the focused button.
-fn focus_hovered_button(over: On<PointerOver>, mut focus: ResMut<InputFocus>) {
+pub(super) fn focus_hovered_button(over: On<PointerOver>, mut focus: ResMut<InputFocus>) {
     focus.set(over.observer(), FocusCause::Navigated);
 }
 
@@ -289,7 +358,15 @@ mod tests {
             .query::<&MenuAction>()
             .iter(app.world())
             .count();
-        assert_eq!(buttons, if paused { MenuAction::ALL.len() } else { 0 });
+        let has_phase = app.world().contains_resource::<State<GamePhase>>();
+        assert_eq!(
+            buttons,
+            if paused {
+                MenuAction::ALL.len() - usize::from(!has_phase)
+            } else {
+                0
+            }
+        );
     }
 
     #[test]
@@ -304,6 +381,22 @@ mod tests {
         assert_paused(&mut app, true);
         press_key(&mut app, KeyCode::Escape);
         assert_paused(&mut app, false);
+    }
+
+    #[test]
+    fn shows_the_stats() {
+        let mut app = app();
+        app.insert_resource(Stats {
+            agility: 3,
+            strength: 7,
+            speed: 9,
+        });
+        press_key(&mut app, KeyCode::Escape);
+        let mut texts = app.world_mut().query::<&Text>();
+        let texts: Vec<_> = texts.iter(app.world()).map(|text| text.0.clone()).collect();
+        for shown in ["Agility", "3 / 10", "Strength", "7 / 10", "Speed", "9 / 10"] {
+            assert!(texts.iter().any(|text| text == shown), "{shown}: {texts:?}");
+        }
     }
 
     #[test]

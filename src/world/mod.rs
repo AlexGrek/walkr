@@ -1,8 +1,11 @@
 //! The static world: a generated [`HyperMap`], drawn as voxels and walked on as a smooth surface.
 
+pub(crate) mod crates;
 pub(crate) mod doors;
 mod faces;
 mod generator;
+pub(crate) mod hoists;
+pub(crate) mod lifts;
 pub mod map;
 mod material;
 mod mesh;
@@ -11,7 +14,10 @@ pub(crate) mod parts;
 pub(crate) mod pipes;
 pub(crate) mod power;
 pub(crate) mod props;
+pub(crate) mod stations;
 pub(crate) mod structure;
+pub(crate) mod zones;
+pub(crate) use generator::block;
 #[cfg(test)]
 pub use generator::build;
 #[cfg(test)]
@@ -26,10 +32,13 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 
 use crate::{
     core::session::{GamePhase, LoadProgress, game_start, has_phases},
+    player::SpawnPoint,
     rendering::palette::CityPalette,
 };
 
 use map::{HyperMap, LEVEL, SUBHEIGHT_SIZE, WallMaterial};
+use parts::Extra;
+use stations::Stations;
 use structure::Structure;
 
 /// Platform levels between the lowest platform and the death trigger.
@@ -79,6 +88,7 @@ impl Plugin for WorldPlugin {
         );
         if has_phases(app) {
             app.add_systems(OnEnter(GamePhase::Loading), start_loading)
+                .add_systems(OnExit(GamePhase::Playing), clear_world)
                 .add_systems(Update, finish_loading.run_if(in_state(GamePhase::Loading)));
         } else {
             app.add_systems(start, generate_map.in_set(WorldSetup::Map));
@@ -86,10 +96,20 @@ impl Plugin for WorldPlugin {
     }
 }
 
+fn clear_world(mut commands: Commands) {
+    commands.remove_resource::<HyperMap>();
+    commands.remove_resource::<Structure>();
+    commands.remove_resource::<DeathHeight>();
+    commands.remove_resource::<WorldConfig>();
+    commands.remove_resource::<Stations>();
+    commands.remove_resource::<SpawnPoint>();
+}
+
 /// The map and everything drawn or collided from it, built off the main thread.
 struct Built {
     map: HyperMap,
     structure: Structure,
+    stations: Option<Stations>,
     parts: MapParts,
 }
 
@@ -107,17 +127,26 @@ struct LoadTask(Task<Built>);
 fn build_world(config: &WorldConfig, part: Option<&MapPart>, progress: &LoadProgress) -> Built {
     let WorldConfig { seed, mode } = *config;
     progress.set_total(1);
-    let (map, structure) = if let Some(part) = part {
+    let (map, mut structure) = if let Some(part) = part {
         info!("Playing a custom map with seed {seed}");
         let map = part
             .map()
             .expect("a custom map is checked when it is loaded");
-        (map, Structure::default())
+        let mut structure = Structure::default();
+        for furniture in &map.furniture {
+            let (low, high) = furniture.tiles();
+            let top = furniture.height + furniture.kind.voxels().z;
+            structure.furnish(low, high, furniture.height, top);
+        }
+        (map, structure)
     } else {
         let mode_name = mode.name();
         info!("Map seed {seed}, pass `--seed {seed} --mode {mode_name}` to play it again");
         generator::build(seed, mode)
     };
+    let stations = part
+        .is_none_or(|part| part.extras.contains(&Extra::Stations))
+        .then(|| stations::generator::generate(&map, &mut structure, mode, seed));
     let chunks: Vec<_> = map.chunks().collect();
     // Steps: the map, the collider, then each chunk, which take nearly all the time.
     progress.set_total(2 + chunks.len() as u32);
@@ -135,6 +164,7 @@ fn build_world(config: &WorldConfig, part: Option<&MapPart>, progress: &LoadProg
     Built {
         map,
         structure,
+        stations,
         parts: MapParts { collider, chunks },
     }
 }
@@ -144,9 +174,22 @@ fn insert(
     Built {
         map,
         structure,
+        stations,
         parts,
     }: Built,
 ) {
+    // The player arrives, and respawns, in the first station's cab, facing the square.
+    if let Some(arrival) = stations.as_ref().and_then(|stations| stations.list.first()) {
+        let facing = -arrival.out.as_vec2();
+        let feet = arrival.dock().translation;
+        commands.insert_resource(SpawnPoint::standing(
+            feet,
+            Vec3::new(facing.x, 0.0, facing.y),
+        ));
+    }
+    if let Some(stations) = stations {
+        commands.insert_resource(stations);
+    }
     let lowest = map.tiles().map(|(_, tile)| tile.height).min().unwrap_or(0);
     let death = (lowest - DEATH_DEPTH * LEVEL) as f32 * SUBHEIGHT_SIZE;
     commands.insert_resource(map);
@@ -198,6 +241,7 @@ fn spawn_map(
     // One collider for the whole map: chunk seams would trip the player.
     commands.spawn((
         Name::new("Ground"),
+        DespawnOnExit(GamePhase::Playing),
         MapCollider,
         RigidBody::Static,
         parts.collider.clone(),
@@ -218,6 +262,7 @@ fn spawn_map(
         for (material, mesh) in parts {
             let mut part = commands.spawn((
                 Name::new(format!("Chunk {chunk} {material:?}")),
+                DespawnOnExit(GamePhase::Playing),
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(surfaces[&material].clone()),
             ));

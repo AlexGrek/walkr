@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::SliceRandom};
 
 use super::{Fixture, Kind, POLE_ANCHORS, PowerMap, WIRE_RADIUS, Wire};
-use super::{lights, trunks};
+use super::{buildings, lights, trunks};
 use crate::world::map::{
     DIRECTIONS, HyperMap, LAYER_HEIGHT, STAIRS_RISE, SUBHEIGHT_SIZE, SUBHEIGHTS, SUBTILE_SIZE,
     THICKNESS, TILE_SIZE, Tile, WALL_HEIGHT,
@@ -69,8 +69,9 @@ pub fn generate(map: &HyperMap, structure: &Structure, pipes: &PipeMap, seed: u6
     let mut tiles: Vec<_> = map.tiles().collect();
     tiles.sort_by_key(|(at, tile)| (at.x, at.y, tile.height));
 
-    let bare_pipes = pipes;
-    let pipes = &obstacles(structure, pipes, &tiles);
+    // Trunks hug the supports, so they see only the pipes and the reserved space.
+    let bare_pipes = &reserved(structure, pipes);
+    let pipes = &obstacles(structure, bare_pipes, &tiles);
     let areas = lights::areas(map, &tiles);
     let mut poles = place_poles(&mut rng, map, pipes, &tiles);
     let pads = place_pads(&mut rng, map, pipes, &tiles, &poles);
@@ -100,6 +101,8 @@ pub fn generate(map: &HyperMap, structure: &Structure, pipes: &PipeMap, seed: u6
     power.wires.extend(trunks.wires);
     power.feeds = trunks.feeds;
     lights::place(&mut power, map, pipes, &tiles, &areas, seed);
+    let first = areas.values().max().map_or(0, |last| last + 1);
+    buildings::place(&mut power, map, pipes, &tiles, first, seed);
     power
 }
 
@@ -107,25 +110,45 @@ pub fn generate(map: &HyperMap, structure: &Structure, pipes: &PipeMap, seed: u6
 /// the giant wall where platforms touch it, and stairways that are solid down to the ground.
 fn obstacles(structure: &Structure, pipes: &PipeMap, tiles: &[(IVec2, Tile)]) -> PipeMap {
     let mut cells: HashSet<IVec3> = HashSet::new();
-    let mut fill = |at: IVec2, low: i32, high: i32| {
-        let layers = low.div_euclid(SUBHEIGHTS)..=(high - 1).div_euclid(SUBHEIGHTS);
-        cells.extend(layers.map(|layer| at.extend(layer)));
-    };
     for member in &structure.members {
         for y in member.from.y..=member.to.y {
-            fill(member.from.with_y(y), member.low, member.high);
+            fill(&mut cells, member.from.with_y(y), member.low, member.high);
         }
     }
     for &(at, tile) in tiles {
         let beyond = at - IVec2::Y;
         if at.y == GIANT_WALL && structure.fills(beyond, tile.height, tile.height + 1) {
-            fill(beyond, tile.height, tile.height + WALL_HEIGHT);
+            fill(&mut cells, beyond, tile.height, tile.height + WALL_HEIGHT);
         }
         // The ground itself is at 0; what reaches down to it from higher up is an obstacle.
         if tile.thickness > THICKNESS && (tile.height > 0 || tile.stairs.is_some()) {
-            fill(at, 0, tile.height + STAIRS_RISE);
+            fill(&mut cells, at, 0, tile.height + STAIRS_RISE);
         }
     }
+    with_solids(pipes, cells)
+}
+
+/// The pipes plus the space reserved for stations and that of furniture, as if it were pipes, so no fixture or wire goes
+/// there.
+fn reserved(structure: &Structure, pipes: &PipeMap) -> PipeMap {
+    let mut cells = HashSet::new();
+    for &(from, to, low, high) in structure.reserved.iter().chain(&structure.furnished) {
+        for y in from.y..=to.y {
+            for x in from.x..=to.x {
+                fill(&mut cells, IVec2::new(x, y), low, high);
+            }
+        }
+    }
+    with_solids(pipes, cells)
+}
+
+/// Adds the pipe layers of a column that overlap `low..high` subheights.
+fn fill(cells: &mut HashSet<IVec3>, at: IVec2, low: i32, high: i32) {
+    let layers = low.div_euclid(SUBHEIGHTS)..=(high - 1).div_euclid(SUBHEIGHTS);
+    cells.extend(layers.map(|layer| at.extend(layer)));
+}
+
+fn with_solids(pipes: &PipeMap, cells: HashSet<IVec3>) -> PipeMap {
     let solid = Pipe {
         ports: Vec::new(),
         stack: None,
@@ -228,9 +251,10 @@ struct Pad {
     pole: usize,
 }
 
-/// A flat tile with no wall on it or around it, outside spawn.
+/// A flat tile with no wall on it or around it, outside spawn and not part of a building.
 pub(super) fn open(map: &HyperMap, at: IVec2, tile: Tile) -> bool {
     tile.stairs.is_none()
+        && !tile.ground.is_building()
         && !near_wall(map, at, tile.height)
         && at.abs().max_element() > SPAWN_CLEARANCE
 }
@@ -433,7 +457,9 @@ fn wall_faces(map: &HyperMap, tiles: &[(IVec2, Tile)]) -> Vec<Face> {
     for &(at, tile) in tiles {
         for side in DIRECTIONS.into_iter().filter(|&side| tile.has_wall(side)) {
             let outer = outer_floor(map, at, tile, side).map(|floor| (side, floor));
-            for (normal, floor) in [(-side, tile.height)].into_iter().chain(outer) {
+            // Inside a building there is only light from the ceiling.
+            let inner = (!tile.ground.is_building()).then_some((-side, tile.height));
+            for (normal, floor) in inner.into_iter().chain(outer) {
                 segments.push(Face {
                     side,
                     normal,
@@ -472,6 +498,7 @@ fn outer_floor(map: &HyperMap, at: IVec2, tile: Tile, side: IVec2) -> Option<i32
     map.column(at + side)
         .iter()
         .filter(|other| other.stairs.is_none() && other.walls == [false; 4])
+        .filter(|other| !other.ground.is_building())
         .map(|other| other.height)
         .filter(|h| (h - tile.height).abs() <= STAIRS_RISE)
         .min_by_key(|h| ((h - tile.height).abs(), *h))
@@ -967,7 +994,7 @@ pub(super) fn world(xz: Vec2, height: i32) -> Vec3 {
 }
 
 /// The turn that points a model's local +z along a map direction.
-fn facing(dir: IVec2) -> Quat {
+pub(super) fn facing(dir: IVec2) -> Quat {
     Quat::from_rotation_y((dir.x as f32).atan2(dir.y as f32))
 }
 
@@ -1031,8 +1058,7 @@ fn span_clear(map: &HyperMap, pipes: &PipeMap, wire: &Wire) -> bool {
                     } else {
                         HEADROOM
                     };
-                    y + radius <= (tile.height - tile.thickness) as f32
-                        || y - radius >= (top + clear) as f32
+                    y + radius <= tile.bottom() as f32 || y - radius >= (top + clear) as f32
                 }))
     })
 }
@@ -1089,9 +1115,17 @@ mod tests {
         )
     }
 
-    /// Short and ceiling lights have no wire; they draw from a box on their area.
+    /// Lights without a wire draw from a box on their area. Main panels have a cable that is not
+    /// drawn; `buildings` tests them.
     fn wired(fixture: &Fixture) -> bool {
-        !matches!(fixture.kind, Kind::ShortLight | Kind::CeilingLight)
+        !is_light(fixture) && fixture.kind != Kind::MainPanel
+    }
+
+    fn is_light(fixture: &Fixture) -> bool {
+        matches!(
+            fixture.kind,
+            Kind::ShortLight | Kind::CeilingLight | Kind::RoomLight | Kind::HallLight
+        )
     }
 
     fn front(fixture: &Fixture) -> IVec2 {
@@ -1323,8 +1357,9 @@ mod tests {
                     );
                     assert!(!pipe_in(&pipes, next, h - THICKNESS, h + HEADROOM));
                     // A ceiling light hangs under the pad's slab, not beside the pad.
-                    let here =
-                        |f: &&Fixture| (f.height - h).abs() < LEVEL && f.kind != Kind::CeilingLight;
+                    let here = |f: &&Fixture| {
+                        (f.height - h).abs() < LEVEL && (wired(f) || f.kind == Kind::ShortLight)
+                    };
                     assert!(
                         !power
                             .fixtures
@@ -1431,7 +1466,7 @@ mod tests {
             }
             let mut fixed = HashSet::new();
             let mut live = Vec::new();
-            for fixture in &power.fixtures {
+            for fixture in power.fixtures.iter().filter(|f| f.kind != Kind::MainPanel) {
                 assert_eq!(
                     fixture.terminals.is_empty(),
                     !wired(fixture),
@@ -1493,7 +1528,14 @@ mod tests {
                 .filter(|f| matches!(f.kind, Kind::Box | Kind::Panel))
                 .filter_map(|f| f.area)
                 .collect();
-            for light in power.fixtures.iter().filter(|f| !wired(f)) {
+            let outdoors: HashSet<u32> = areas.values().copied().collect();
+            let outdoors = |f: &&Fixture| f.area.is_some_and(|area| outdoors.contains(&area));
+            for light in power
+                .fixtures
+                .iter()
+                .filter(|f| is_light(f))
+                .filter(outdoors)
+            {
                 let (at, h) = (light.at, light.height);
                 assert!(light.area.is_some_and(|area| fed.contains(&area)));
                 assert_eq!(light.area, areas.get(&(at, h)).copied(), "seed {seed}");
@@ -1533,7 +1575,7 @@ mod tests {
             tiles.sort_by_key(|(at, tile)| (at.x, at.y, tile.height));
             let mut blocks = HashMap::new();
             for (&(at, _), &area) in &lights::areas(&map, &tiles) {
-                let block = lights::block(at);
+                let block = crate::world::generator::block(at);
                 assert_eq!(*blocks.entry(area).or_insert(block), block, "seed {seed}");
             }
         }

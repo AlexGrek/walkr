@@ -1,4 +1,4 @@
-//! The death screen: pixelated blood runs down from the top edge, then a Restart button appears.
+//! Pixelated blood runs down from the top edge, then the death menu appears.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -9,13 +9,17 @@ use bevy::{
 use rand::RngExt;
 
 use crate::{
+    core::session::{GamePhase, game_is_playing},
     player::LifeState,
-    ui::pause::{BUTTON, BUTTON_FOCUSED, PauseState, menu_button},
+    ui::{
+        main_menu::return_to_main_menu,
+        pause::{BUTTON, BUTTON_FOCUSED, PauseState, focus_hovered_button, menu_button},
+    },
 };
 
 const COLUMNS: usize = 48;
 const ROWS: usize = 27;
-/// Seconds until every column is full and the button shows.
+/// Seconds until every column is full and the buttons appear.
 const DURATION: f32 = 1.0;
 const MAX_DELAY: f32 = 0.4;
 
@@ -26,9 +30,13 @@ impl Plugin for DeathScreenPlugin {
         app.add_systems(OnEnter(LifeState::Dead), spawn_screen)
             .add_systems(
                 Update,
-                (animate_blood, focus_restart, activate_restart_from_gamepad)
+                (
+                    animate_blood,
+                    navigate_buttons.run_if(in_state(PauseState::Running)),
+                )
                     .chain()
-                    .run_if(in_state(LifeState::Dead)),
+                    .run_if(in_state(LifeState::Dead))
+                    .run_if(game_is_playing),
             );
     }
 }
@@ -44,10 +52,13 @@ struct Drip {
     tip: bool,
 }
 
-#[derive(Component)]
-struct RestartButton;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum DeathAction {
+    Restart,
+    MainMenu,
+}
 
-fn spawn_screen(mut commands: Commands) {
+fn spawn_screen(mut commands: Commands, phase: Option<Res<State<GamePhase>>>) {
     let root = commands
         .spawn((
             Name::new("Death screen"),
@@ -57,8 +68,10 @@ fn spawn_screen(mut commands: Commands) {
             Node {
                 width: percent(100),
                 height: percent(100),
+                flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
+                row_gap: px(16),
                 ..default()
             },
         ))
@@ -97,18 +110,30 @@ fn spawn_screen(mut commands: Commands) {
     commands
         .spawn((
             ChildOf(root),
-            RestartButton,
+            DeathAction::Restart,
             Visibility::Hidden,
             menu_button("Restart"),
         ))
+        .observe(focus_hovered_button)
         .observe(restart);
+    if phase.is_some() {
+        commands
+            .spawn((
+                ChildOf(root),
+                DeathAction::MainMenu,
+                Visibility::Hidden,
+                menu_button("Main Menu"),
+            ))
+            .observe(focus_hovered_button)
+            .observe(return_to_main_menu);
+    }
 }
 
 fn animate_blood(
     time: Res<Time>,
     mut blood: Single<&mut Blood>,
     mut drips: Query<(&Drip, &mut Node)>,
-    mut button: Single<&mut Visibility, With<RestartButton>>,
+    mut buttons: Query<&mut Visibility, With<DeathAction>>,
 ) {
     blood.0.tick(time.delta());
     let t = blood.0.elapsed_secs();
@@ -124,44 +149,57 @@ fn animate_blood(
         }
     }
     if t >= DURATION {
-        button.set_if_neq(Visibility::Inherited);
+        for mut visibility in &mut buttons {
+            visibility.set_if_neq(Visibility::Inherited);
+        }
     }
 }
 
-/// The only thing to focus, unless the pause menu is open. Bevy starts with the window focused,
-/// and the pause menu clears the focus when it closes.
-fn focus_restart(
-    button: Single<(Entity, &Visibility, &mut BackgroundColor), With<RestartButton>>,
-    pause: Res<State<PauseState>>,
+/// Arrows or D-pad move focus. The widget handles clicks, Enter and Space.
+fn navigate_buttons(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    gamepads: Query<&Gamepad>,
+    mut buttons: Query<(Entity, &DeathAction, &Visibility, &mut BackgroundColor)>,
     mut focus: ResMut<InputFocus>,
 ) {
-    let (entity, visibility, mut color) = button.into_inner();
-    if *visibility == Visibility::Hidden {
+    let visible = |action| {
+        buttons.iter().find_map(|(entity, button, visibility, _)| {
+            (*button == action && *visibility != Visibility::Hidden).then_some(entity)
+        })
+    };
+    let Some(restart) = visible(DeathAction::Restart) else {
         return;
+    };
+    let main_menu = visible(DeathAction::MainMenu);
+    let current = focus
+        .get()
+        .filter(|entity| *entity == restart || Some(*entity) == main_menu);
+    let gamepad_pressed = |button| gamepads.iter().any(|gamepad| gamepad.just_pressed(button));
+    let up = keys.just_pressed(KeyCode::ArrowUp) || gamepad_pressed(GamepadButton::DPadUp);
+    let down = keys.just_pressed(KeyCode::ArrowDown) || gamepad_pressed(GamepadButton::DPadDown);
+    let selected = match current {
+        Some(entity) if up == down => entity,
+        Some(entity) if entity == restart => main_menu.unwrap_or(restart),
+        _ => restart,
+    };
+    if focus.get() != Some(selected) {
+        focus.set(selected, FocusCause::Navigated);
     }
-    if *pause.get() == PauseState::Running && focus.get() != Some(entity) {
-        focus.set(entity, FocusCause::Navigated);
+    for (entity, _, _, mut color) in &mut buttons {
+        color.set_if_neq(BackgroundColor(if selected == entity {
+            BUTTON_FOCUSED
+        } else {
+            BUTTON
+        }));
     }
-    color.set_if_neq(BackgroundColor(if focus.get() == Some(entity) {
-        BUTTON_FOCUSED
-    } else {
-        BUTTON
-    }));
-}
 
-/// A (Cross) or X (Square). The `Button` widget itself handles clicks, Enter and Space.
-fn activate_restart_from_gamepad(
-    mut commands: Commands,
-    gamepads: Query<&Gamepad>,
-    button: Single<Entity, With<RestartButton>>,
-    focus: Res<InputFocus>,
-) {
-    if focus.get() == Some(*button)
+    if up == down
         && gamepads
             .iter()
             .any(|gamepad| gamepad.any_just_pressed([GamepadButton::South, GamepadButton::West]))
     {
-        commands.trigger(Activate { entity: *button });
+        commands.trigger(Activate { entity: selected });
     }
 }
 
@@ -183,6 +221,7 @@ mod tests {
             .init_state::<LifeState>()
             .init_state::<PauseState>()
             .init_resource::<InputFocus>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 100,
             )));
@@ -212,28 +251,38 @@ mod tests {
             .collect()
     }
 
-    fn button_visible(app: &mut App) -> bool {
-        let mut query = app.world_mut().query::<(&RestartButton, &Visibility)>();
-        *query.single(app.world()).unwrap().1 != Visibility::Hidden
+    fn button(app: &mut App, action: DeathAction) -> Entity {
+        app.world_mut()
+            .query::<(Entity, &DeathAction)>()
+            .iter(app.world())
+            .find_map(|(entity, button)| (*button == action).then_some(entity))
+            .unwrap()
     }
 
     #[test]
     fn blood_covers_the_screen_then_shows_the_button() {
         let mut app = app();
         die(&mut app);
+        let restart = button(&mut app, DeathAction::Restart);
         for _ in 0..3 {
             app.update();
         }
         let heights = body_heights(&mut app);
         assert_eq!(heights.len(), COLUMNS);
         assert!(heights.iter().any(|h| *h != percent(100)));
-        assert!(!button_visible(&mut app));
+        assert_eq!(
+            app.world().get::<Visibility>(restart),
+            Some(&Visibility::Hidden)
+        );
 
         for _ in 0..10 {
             app.update();
         }
         assert!(body_heights(&mut app).iter().all(|h| *h == percent(100)));
-        assert!(button_visible(&mut app));
+        assert_eq!(
+            app.world().get::<Visibility>(restart),
+            Some(&Visibility::Inherited)
+        );
     }
 
     #[test]
@@ -243,11 +292,7 @@ mod tests {
         for _ in 0..12 {
             app.update();
         }
-        let button = app
-            .world_mut()
-            .query_filtered::<Entity, With<RestartButton>>()
-            .single(app.world())
-            .unwrap();
+        let button = button(&mut app, DeathAction::Restart);
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(button));
 
         let mut gamepad = Gamepad::default();
@@ -264,5 +309,48 @@ mod tests {
             app.world_mut().query::<&Drip>().iter(app.world()).count(),
             0
         );
+    }
+
+    #[test]
+    fn gamepad_returns_to_main_menu_after_the_blood_animation() {
+        let mut app = app();
+        app.init_state::<GamePhase>();
+        die(&mut app);
+
+        let restart = button(&mut app, DeathAction::Restart);
+        let main_menu = button(&mut app, DeathAction::MainMenu);
+        assert_eq!(
+            app.world().get::<Visibility>(main_menu),
+            Some(&Visibility::Hidden)
+        );
+        for _ in 0..12 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(main_menu),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(restart));
+
+        let mut gamepad = Gamepad::default();
+        gamepad.digital_mut().press(GamepadButton::DPadDown);
+        let gamepad = app.world_mut().spawn(gamepad).id();
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(main_menu));
+
+        let mut input = app.world_mut().get_mut::<Gamepad>(gamepad).unwrap();
+        input.digital_mut().clear();
+        input.digital_mut().press(GamepadButton::South);
+        app.update();
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<GamePhase>>().get(),
+            GamePhase::Menu
+        );
+        assert_eq!(
+            *app.world().resource::<State<LifeState>>().get(),
+            LifeState::Alive
+        );
+        assert!(app.world().get_entity(main_menu).is_err());
     }
 }

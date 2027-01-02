@@ -27,6 +27,7 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerInput>()
+            .init_resource::<InputDevice>()
             .init_resource::<Settings>()
             .add_systems(
                 OnEnter(PauseState::Running),
@@ -48,6 +49,7 @@ impl Plugin for InputPlugin {
             )
             .add_systems(OnEnter(PauseState::Paused), (release_cursor, clear_input))
             .add_systems(OnEnter(LifeState::Dead), (release_cursor, clear_input))
+            .add_systems(OnEnter(GamePhase::Completed), release_cursor)
             .configure_sets(
                 RunFixedMainLoop,
                 GatherInput
@@ -60,6 +62,7 @@ impl Plugin for InputPlugin {
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
             )
             .add_systems(RunFixedMainLoop, gather_input.in_set(GatherInput))
+            .add_systems(Update, detect_device)
             .add_systems(FixedLast, clear_pressed_actions)
             .add_systems(Last, clear_interact);
     }
@@ -79,11 +82,99 @@ pub struct PlayerInput {
     pub jump: bool,
     /// Toggles crouching. Latched like `jump`.
     pub crouch: bool,
+    /// Throws what the player carries. Latched like `jump`.
+    pub throw: bool,
     /// Held, like `movement`. Gameplay asks [`PlayerInput::sprinting`].
     pub sprint: bool,
     /// Use what the player is looking at. Read in `Update`, so it lives until the end of the frame
     /// (cleared in `Last`), not until a fixed tick like `jump`.
     pub interact: bool,
+    /// The use action is held right now (F, gamepad west, a finger on the touch Use button). A held
+    /// level rewritten every frame like `sprint`, for things that must be held down.
+    pub using: bool,
+    /// Reveal the exits and the server. Read in `Update` and cleared in `Last`, like `interact`.
+    pub scan: bool,
+}
+
+/// Sony pads label the west button "Square"; every other pad calls it "X".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamepadLabels {
+    Xbox,
+    PlayStation,
+}
+
+/// The device the player used last, so on-screen hints name the right button.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputDevice {
+    #[default]
+    Keyboard,
+    Gamepad(GamepadLabels),
+    Touch,
+}
+
+impl InputDevice {
+    /// What the use action is called on this device.
+    pub fn use_label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "F",
+            Self::Gamepad(GamepadLabels::Xbox) => "X",
+            Self::Gamepad(GamepadLabels::PlayStation) => "Square",
+            Self::Touch => "Use",
+        }
+    }
+
+    /// What the throw action is called on this device.
+    pub fn throw_label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "Left click",
+            Self::Gamepad(GamepadLabels::Xbox) => "RT",
+            Self::Gamepad(GamepadLabels::PlayStation) => "R2",
+            Self::Touch => "Throw",
+        }
+    }
+}
+
+const SONY_VENDOR_ID: u16 = 0x054C;
+/// Stick deflection that counts as using the gamepad, so drift does not.
+const STICK_DEADZONE: f32 = 0.3;
+
+/// Not gated on pause: the hints should follow the player's hands in menus too. The mouse buttons
+/// and touches are optional so that headless apps without the device plugin still run.
+fn detect_device(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    motion: Res<AccumulatedMouseMotion>,
+    touches: Option<Res<Touches>>,
+    gamepads: Query<&Gamepad>,
+    mut device: ResMut<InputDevice>,
+) {
+    let mut used = None;
+    if keys.get_just_pressed().next().is_some()
+        || mouse.is_some_and(|mouse| mouse.get_just_pressed().next().is_some())
+        || motion.delta != Vec2::ZERO
+    {
+        used = Some(InputDevice::Keyboard);
+    }
+    for gamepad in &gamepads {
+        if gamepad.get_just_pressed().next().is_some()
+            || gamepad.left_stick().length() > STICK_DEADZONE
+            || gamepad.right_stick().length() > STICK_DEADZONE
+        {
+            used = Some(InputDevice::Gamepad(
+                if gamepad.vendor_id() == Some(SONY_VENDOR_ID) {
+                    GamepadLabels::PlayStation
+                } else {
+                    GamepadLabels::Xbox
+                },
+            ));
+        }
+    }
+    if touches.is_some_and(|touches| touches.iter_just_pressed().next().is_some()) {
+        used = Some(InputDevice::Touch);
+    }
+    if let Some(used) = used {
+        device.set_if_neq(used);
+    }
 }
 
 impl PlayerInput {
@@ -108,9 +199,11 @@ fn clear_input(mut input: ResMut<PlayerInput>) {
 }
 
 /// Starts each frame's input afresh. Other sources run after it and add to the result.
+#[allow(clippy::too_many_arguments)]
 pub fn gather_input(
     mut input: ResMut<PlayerInput>,
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
     gamepads: Query<&Gamepad>,
     time: Res<Time>,
@@ -127,7 +220,10 @@ pub fn gather_input(
     let mut look = mouse_motion.delta * Vec2::new(1.0, -1.0) * MOUSE_SENSITIVITY;
     let mut jump = keys.just_pressed(KeyCode::Space);
     let mut crouch = keys.just_pressed(KeyCode::KeyC);
+    let mut throw = mouse.is_some_and(|mouse| mouse.just_pressed(MouseButton::Left));
     let mut interact = keys.just_pressed(KeyCode::KeyF);
+    let mut using = keys.pressed(KeyCode::KeyF);
+    let mut scan = keys.just_pressed(KeyCode::Tab);
     let hold_to_sprint = settings.sprint == SprintMode::Hold;
     let mut toggle_sprint = !hold_to_sprint && keys.just_pressed(KeyCode::ShiftLeft);
 
@@ -137,7 +233,10 @@ pub fn gather_input(
         jump |= gamepad.just_pressed(GamepadButton::South);
         // B toggles crouching, as in Dishonored.
         crouch |= gamepad.just_pressed(GamepadButton::East);
+        throw |= gamepad.just_pressed(GamepadButton::RightTrigger2);
         interact |= gamepad.just_pressed(GamepadButton::West);
+        using |= gamepad.pressed(GamepadButton::West);
+        scan |= gamepad.just_pressed(GamepadButton::North);
         // A stick is awkward to hold down, so its click always toggles.
         toggle_sprint |= gamepad.just_pressed(GamepadButton::LeftThumb);
     }
@@ -149,16 +248,21 @@ pub fn gather_input(
     input.sprint = *sprint_on || (hold_to_sprint && keys.pressed(KeyCode::ShiftLeft));
     input.jump |= jump;
     input.crouch |= crouch;
+    input.throw |= throw;
     input.interact |= interact;
+    input.using = using;
+    input.scan |= scan;
 }
 
 pub(crate) fn clear_interact(mut input: ResMut<PlayerInput>) {
     input.interact = false;
+    input.scan = false;
 }
 
 fn clear_pressed_actions(mut input: ResMut<PlayerInput>) {
     input.jump = false;
     input.crouch = false;
+    input.throw = false;
 }
 
 #[cfg(test)]
@@ -290,6 +394,105 @@ mod tests {
         world.spawn(gamepad);
         world.run_system_once(gather_input).unwrap();
         assert!(world.resource::<PlayerInput>().interact);
+    }
+
+    #[test]
+    fn left_click_and_right_trigger_throw() {
+        let mut world = world();
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Left);
+        world.insert_resource(mouse);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().throw);
+        world.run_system_once(clear_pressed_actions).unwrap();
+        assert!(!world.resource::<PlayerInput>().throw);
+
+        world.remove_resource::<ButtonInput<MouseButton>>();
+        let mut gamepad = Gamepad::default();
+        gamepad.digital_mut().press(GamepadButton::RightTrigger2);
+        world.spawn(gamepad);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().throw);
+    }
+
+    #[test]
+    fn tab_and_north_scan() {
+        let mut world = world();
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().scan);
+        world.run_system_once(clear_interact).unwrap();
+        assert!(!world.resource::<PlayerInput>().scan);
+
+        world.resource_mut::<ButtonInput<KeyCode>>().clear();
+        let mut gamepad = Gamepad::default();
+        gamepad.digital_mut().press(GamepadButton::North);
+        world.spawn(gamepad);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().scan);
+    }
+
+    #[test]
+    fn using_follows_f_and_west_while_held() {
+        let mut world = world();
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyF);
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().using);
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyF);
+        world.run_system_once(gather_input).unwrap();
+        assert!(!world.resource::<PlayerInput>().using);
+
+        let mut gamepad = Gamepad::default();
+        gamepad.digital_mut().press(GamepadButton::West);
+        let gamepad = world.spawn(gamepad).id();
+        world.run_system_once(gather_input).unwrap();
+        assert!(world.resource::<PlayerInput>().using);
+        world
+            .get_mut::<Gamepad>(gamepad)
+            .unwrap()
+            .digital_mut()
+            .release(GamepadButton::West);
+        world.run_system_once(gather_input).unwrap();
+        assert!(!world.resource::<PlayerInput>().using);
+    }
+
+    #[test]
+    fn device_follows_the_last_input() {
+        let mut world = world();
+        world.init_resource::<InputDevice>();
+        let detect = |world: &mut World| {
+            world.run_system_once(detect_device).unwrap();
+            *world.resource::<InputDevice>()
+        };
+        assert_eq!(detect(&mut world), InputDevice::Keyboard);
+
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::South);
+        let pad = world.spawn(pad).id();
+        assert_eq!(
+            detect(&mut world),
+            InputDevice::Gamepad(GamepadLabels::Xbox)
+        );
+        assert_eq!(InputDevice::Gamepad(GamepadLabels::Xbox).use_label(), "X");
+        assert_eq!(
+            InputDevice::Gamepad(GamepadLabels::PlayStation).use_label(),
+            "Square"
+        );
+
+        // A resting stick inside the deadzone is not use.
+        let mut pad = world.get_mut::<Gamepad>(pad).unwrap();
+        pad.digital_mut().reset_all();
+        pad.analog_mut().set(GamepadAxis::LeftStickX, 0.1);
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        assert_eq!(detect(&mut world), InputDevice::Keyboard);
     }
 
     #[test]

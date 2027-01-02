@@ -3,7 +3,10 @@ use std::f32::consts::TAU;
 use bevy::{light::CascadeShadowConfigBuilder, prelude::*};
 
 use super::palette::CityPalette;
-use crate::{core::session::game_start, world::WorldConfig};
+use crate::{
+    core::session::{GamePhase, game_start},
+    world::WorldConfig,
+};
 
 /// High enough that platforms under other platforms stay readable.
 const AMBIENT_BRIGHTNESS: f32 = 250.0;
@@ -32,6 +35,7 @@ fn setup_night_light(mut commands: Commands, config: Res<WorldConfig>) {
     });
     commands.spawn((
         Name::new("Moon"),
+        DespawnOnExit(GamePhase::Playing),
         DirectionalLight {
             color: palette.moonlight(),
             illuminance: MOON_ILLUMINANCE,

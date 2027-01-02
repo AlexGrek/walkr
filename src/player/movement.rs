@@ -2,8 +2,10 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use super::{
-    Energy, Health, Player, RADIUS,
+    Carry, Energy, Health, Player, RADIUS,
+    carry::{carry, keep_hands_on},
     crouch::{Crouch, crouch, resize_body},
+    grab::{grab, hands_free},
     look::LookAngles,
     slide::{Slide, slide},
 };
@@ -16,12 +18,22 @@ const GROUND_TOLERANCE: f32 = 0.1;
 /// A falling player lands once the feet are this close to the ground.
 const LANDING_GAP: f32 = 0.02;
 /// Speed of closing the gap between feet and ground, in m/s per metre.
-const GAP_CLOSING_RATE: f32 = 16.0;
+pub(super) const GAP_CLOSING_RATE: f32 = 16.0;
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         FixedUpdate,
-        (walk, follow_ground, jump, crouch, slide, resize_body).chain(),
+        (
+            keep_hands_on,
+            (walk, follow_ground).chain().run_if(hands_free),
+            grab,
+            jump.run_if(hands_free),
+            crouch,
+            slide,
+            resize_body,
+            carry,
+        )
+            .chain(),
     );
 }
 
@@ -31,6 +43,8 @@ pub struct MovementSettings {
     pub walk_speed: f32,
     /// m/s
     pub sprint_speed: f32,
+    /// m/s, always below `walk_speed`.
+    pub crouch_speed: f32,
     /// m/s², also used for braking. The lower, the more inertia.
     pub ground_acceleration: f32,
     /// Replaces `ground_acceleration` above walking speed.
@@ -42,6 +56,8 @@ pub struct MovementSettings {
     pub air_acceleration: f32,
     /// Upward speed right after a jump, in m/s.
     pub jump_speed: f32,
+    /// Highest edge that the hands reach, in metres above the feet.
+    pub grab_reach: f32,
     /// Steepest surface that counts as ground, in radians.
     pub max_slope: f32,
 }
@@ -51,11 +67,14 @@ impl Default for MovementSettings {
         Self {
             walk_speed: 6.0,
             sprint_speed: 10.0,
+            crouch_speed: 2.0,
             ground_acceleration: 60.0,
             sprint_acceleration: 30.0,
             slide_deceleration: 8.0,
             air_acceleration: 15.0,
             jump_speed: 3.8,
+            // With the jump, just enough for a 2.7 m wall.
+            grab_reach: 2.1,
             max_slope: 45_f32.to_radians(),
         }
     }
@@ -101,11 +120,12 @@ fn walk(
             &Slide,
             &mut Energy,
             &Health,
+            &Carry,
         ),
         With<Player>,
     >,
 ) {
-    let (mut velocity, angles, hits, settings, crouch, slide, mut energy, health) =
+    let (mut velocity, angles, hits, settings, crouch, slide, mut energy, health, carry) =
         player.into_inner();
     let direction = angles.yaw_rotation() * Vec3::new(input.movement.x, 0.0, -input.movement.y);
     let speed = if slide.active {
@@ -135,7 +155,11 @@ fn walk(
         settings.ground_acceleration
     };
     let horizontal = horizontal.move_towards(
-        direction * speed * crouch.speed_scale() * health.speed_factor(),
+        direction
+            * speed
+            * crouch.speed_scale(settings)
+            * health.speed_factor()
+            * carry.speed_factor(),
         acceleration * time.delta_secs(),
     );
     velocity.x = horizontal.x;

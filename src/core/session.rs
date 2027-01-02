@@ -15,6 +15,8 @@ pub(crate) enum GamePhase {
     Menu,
     /// The city is being built on a background thread; `LoadProgress` says how far it got.
     Loading,
+    /// The player left the level; the "Level completed" screen stands alone, without a city.
+    Completed,
 }
 
 /// Whether the app has phases. Headless tests of single plugins have none and start at once.

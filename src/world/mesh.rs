@@ -50,7 +50,12 @@ fn block(faces: &mut Faces, map: &HyperMap, at: IVec2, tile: Tile, subtile: IVec
         // The floor below it shows through.
         faces.add(Side::Up, tile.subtile_height(subtile), column, ground);
     }
-    faces.add(Side::Down, floor, column, ground);
+    let bottom = tile.skin(subtile, floor).unwrap_or(ground);
+    faces.add(Side::Down, floor, column, bottom);
+    if bottom == glass {
+        let slab = tile.subtile_height(subtile) - tile.thickness;
+        faces.add(Side::Down, slab, column, ground);
+    }
     for d in DIRECTIONS {
         let next = subtile + d;
         let inside = next.cmpge(IVec2::ZERO).all() && next.cmplt(IVec2::splat(SUBTILES)).all();
@@ -120,6 +125,11 @@ fn surface(map: &HyperMap) -> Surface {
                 wall(&mut surface, map, at, tile, d);
             }
         }
+        for (d, drop) in DIRECTIONS.into_iter().zip(tile.drops) {
+            if drop > 0 {
+                hanging_wall(&mut surface, at, tile, d, drop);
+            }
+        }
     }
     surface
 }
@@ -186,6 +196,46 @@ fn wall(surface: &mut Surface, map: &HyperMap, at: IVec2, tile: Tile, d: IVec2) 
             outer(right, right_top),
         ]);
     }
+}
+
+/// A wall below the slab. It is out of the player's reach, so its ends may leave seams.
+fn hanging_wall(surface: &mut Surface, at: IVec2, tile: Tile, d: IVec2, drop: i32) {
+    let [left, right] = edge(d);
+    let top = tile.height - tile.thickness;
+    let inset = Vec3::new(d.x as f32, 0.0, d.y as f32) * SUBTILE_SIZE;
+    let outer = |corner, height: i32| point(at + corner, TILE_SIZE, height as f32);
+    let inner = |corner, height| outer(corner, height) - inset;
+    let low = top - drop;
+    surface.quad([
+        outer(left, low),
+        outer(right, low),
+        outer(right, top),
+        outer(left, top),
+    ]);
+    surface.quad([
+        inner(right, low),
+        inner(left, low),
+        inner(left, top),
+        inner(right, top),
+    ]);
+    surface.quad([
+        outer(right, low),
+        outer(left, low),
+        inner(left, low),
+        inner(right, low),
+    ]);
+    surface.quad([
+        inner(left, low),
+        outer(left, low),
+        outer(left, top),
+        inner(left, top),
+    ]);
+    surface.quad([
+        outer(right, low),
+        inner(right, low),
+        inner(right, top),
+        outer(right, top),
+    ]);
 }
 
 /// One trimesh for the whole map, with stairs as smooth slopes.

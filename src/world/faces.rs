@@ -136,6 +136,9 @@ fn color(ground: Ground) -> [f32; 4] {
         Ground::Asphalt => (0.32, 0.32, 0.36),
         Ground::Cobble => (0.40, 0.44, 0.52),
         Ground::Dirt => (0.45, 0.31, 0.18),
+        Ground::Carpet => (0.30, 0.36, 0.42),
+        Ground::Concrete => (0.50, 0.51, 0.50),
+        Ground::Roof => (0.26, 0.27, 0.29),
     };
     (Color::srgb(r, g, b).to_linear() * (1.0 + SHADES)).to_f32_array()
 }

@@ -13,7 +13,6 @@ use crate::input::PlayerInput;
 const HEIGHT_SCALE: f32 = 0.6;
 /// Just above the lowest possible capsule, `2 * RADIUS`.
 const SLIDE_HEIGHT_SCALE: f32 = 0.45;
-const SPEED_SCALE: f32 = 1.0 / 3.0;
 /// Seconds to crouch or stand up fully, and to sink into a slide or rise from it.
 const DURATION: f32 = 0.3;
 const EASE: EaseFunction = EaseFunction::SmoothStep;
@@ -58,8 +57,13 @@ impl Crouch {
         self.pose.height()
     }
 
-    pub fn speed_scale(&self) -> f32 {
-        1.0.lerp(SPEED_SCALE, EASE.sample_clamped(self.pose.crouch))
+    pub fn is_standing(&self) -> bool {
+        !self.active && self.pose == Pose::default()
+    }
+
+    pub(super) fn speed_scale(&self, settings: &MovementSettings) -> f32 {
+        let crouched = settings.crouch_speed / settings.walk_speed;
+        1.0.lerp(crouched, EASE.sample_clamped(self.pose.crouch))
     }
 }
 

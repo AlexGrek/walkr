@@ -1,0 +1,75 @@
+# A builder's hoist up to a platform, and one crate of every kind in a row to its left.
+# Play it with: cargo run -- --windowed --map tools/debug_maps/hoist.toml
+#
+# See door_room.toml for the units.
+
+[[tiles]]
+at = [-16, -14]
+size = [28, 24]
+ground = "Concrete"
+
+# The platform, 3.6 m up, and the lowered floor under the deck of the hoist.
+[[tiles]]
+at = [2, -14]
+size = [10, 7]
+ground = "Concrete"
+height = 40
+
+[[tiles]]
+at = [4, -7]
+size = [2, 2]
+ground = "Roof"
+height = -1
+
+[[hoists]]
+at = [4, -7]
+height = 0
+turn = 0
+
+[[furniture]]
+kind = "crate_cardboard_small"
+at = [0, -3]
+
+[[furniture]]
+kind = "crate_plastic_small"
+at = [-1, -3]
+
+[[furniture]]
+kind = "crate_wood_small"
+at = [-2, -3]
+
+[[furniture]]
+kind = "crate_metal_small"
+at = [-3, -3]
+
+[[furniture]]
+kind = "crate_cardboard_medium"
+at = [0, -5]
+
+[[furniture]]
+kind = "crate_plastic_medium"
+at = [-2, -5]
+
+[[furniture]]
+kind = "crate_wood_medium"
+at = [-4, -5]
+
+[[furniture]]
+kind = "crate_metal_medium"
+at = [-6, -5]
+
+[[furniture]]
+kind = "crate_cardboard_large"
+at = [-1, -8]
+
+[[furniture]]
+kind = "crate_plastic_large"
+at = [-4, -8]
+
+[[furniture]]
+kind = "crate_wood_large"
+at = [-7, -8]
+
+[[furniture]]
+kind = "crate_metal_large"
+at = [-10, -8]

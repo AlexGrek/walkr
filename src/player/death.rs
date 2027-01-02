@@ -1,7 +1,7 @@
 use avian3d::interpolation::TransformEasingSystems;
 use bevy::prelude::*;
 
-use super::{Health, Player, initial_state};
+use super::{Health, Player, SpawnPoint, Stats, initial_state};
 use crate::{core::session::game_is_playing, world::DeathHeight};
 
 pub(super) fn plugin(app: &mut App) {
@@ -39,7 +39,14 @@ fn die_or_respawn(world: &mut World) {
             LifeState::Dead
         }
         LifeState::Respawning => {
-            world.entity_mut(player).insert(initial_state());
+            let spawn = world
+                .get_resource::<SpawnPoint>()
+                .copied()
+                .unwrap_or_default();
+            let stats = *world.resource::<Stats>();
+            world
+                .entity_mut(player)
+                .insert(initial_state(spawn, &stats));
             LifeState::Alive
         }
         _ => return,

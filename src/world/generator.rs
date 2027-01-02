@@ -1,7 +1,12 @@
-//! A seeded city of squares, linked by streets and stairs across five levels. The [`Mode`] decides
-//! what holds them up.
+//! A seeded city of blocks across five levels. Some districts of it belong to a zone, which builds
+//! them its own way, see [`super::zones`]. Everywhere else this module builds chaos: squares at
+//! random, linked by streets and stairs, which also lead into the zones. The [`Mode`] decides what
+//! holds it all up.
 
-use bevy::{platform::collections::HashSet, prelude::*};
+use bevy::{
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+};
 use rand::{
     RngExt, SeedableRng,
     rngs::StdRng,
@@ -16,21 +21,24 @@ use super::{
     },
     mode::Mode,
     structure::{GIANT_WALL, Street, Structure},
+    zones::{self, District, Entrances, Zone},
 };
 
 /// Distance between the centres of neighbouring blocks, which hold at most one square per level.
 /// Leaves at least 9 tiles between neighbouring squares, enough to climb a whole level.
 pub(super) const BLOCK: i32 = 22;
-const ATTEMPTS: u32 = 4000;
-/// The city stops growing once every level has this many squares.
-const SQUARES_PER_LEVEL: usize = 12;
+const ATTEMPTS: u32 = 20_000;
+/// The city stops growing once every level has a square on this share of the chaotic blocks.
+const SQUARES: f32 = 0.5;
 const LOOP_CHANCE: f64 = 0.1;
+/// The same for a street into a zone, which would otherwise have few ways in.
+const ENTRANCE_CHANCE: f64 = 0.5;
 /// Random places tried for a room. Few squares have the space, so only some get one.
-const ROOM_ATTEMPTS: u32 = 400;
+const ROOM_ATTEMPTS: u32 = 1200;
 /// Random places tried for a run of walls. Most are taken or too cramped.
-const WALL_ATTEMPTS: u32 = 1000;
+const WALL_ATTEMPTS: u32 = 3000;
 /// The ground platform spans the tiles `-GROUND_REACH..=GROUND_REACH`, past the outermost squares.
-const GROUND_REACH: i32 = 2 * BLOCK + 10;
+const GROUND_REACH: i32 = 4 * BLOCK + 12;
 /// Thickness of the ground platform, in subheights.
 const GROUND_THICKNESS: i32 = 3 * SUBHEIGHTS;
 
@@ -41,6 +49,8 @@ pub(super) struct Square {
     pub low: IVec2,
     pub high: IVec2,
     pub height: i32,
+    /// `Roof` for the top of a zone's building, where no street leads.
+    pub ground: Ground,
 }
 
 impl Square {
@@ -63,6 +73,7 @@ impl Square {
             low: centre - half,
             high: centre + half,
             height: node.z * LEVEL + if raised { step } else { 0 },
+            ground: Ground::Paving,
         };
         square.reach_wall(mode);
         square
@@ -77,7 +88,7 @@ impl Square {
 
     pub(super) fn tiles(&self) -> impl Iterator<Item = (IVec2, Tile)> {
         let (low, high) = (self.low, self.high);
-        let tile = Tile::flat(Ground::Paving, self.height);
+        let tile = Tile::flat(self.ground, self.height);
         (low.y..=high.y).flat_map(move |y| (low.x..=high.x).map(move |x| (IVec2::new(x, y), tile)))
     }
 }
@@ -89,65 +100,186 @@ pub fn generate(seed: u64) -> HyperMap {
 }
 
 pub fn build(seed: u64, mode: Mode) -> (HyperMap, Structure) {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut map = HyperMap::default();
-    let (first, last) = mode.blocks();
-
-    // The player spawns on this one, so it does not move.
-    let mut spawn = Square::random(&mut rng, mode, IVec3::ZERO);
-    let half = (spawn.high - spawn.low) / 2;
-    (spawn.low, spawn.high, spawn.height) = (-half, half, 0);
-    spawn.reach_wall(mode);
-    for (at, tile) in spawn.tiles() {
-        map.set(at, tile);
-    }
-    let mut squares = vec![spawn];
-    let mut streets = Vec::new();
-
-    for _ in 0..ATTEMPTS {
-        let built = |level| squares.iter().filter(|s| s.node.z == level).count();
-        if (first.z..=last.z).all(|level| built(level) >= SQUARES_PER_LEVEL) {
-            break;
-        }
-        let index = rng.random_range(0..squares.len());
-        let from = &squares[index];
-        let dir = DIRECTIONS[rng.random_range(0..4)];
-        let node = from.node + dir.extend(rng.random_range(-1..=1));
-        if node != node.clamp(first, last) {
-            continue;
-        }
-
-        let old = squares.iter().position(|square| square.node == node);
-        if old.is_some() && !rng.random_bool(LOOP_CHANCE) {
-            continue;
-        }
-        let new = old.is_none().then(|| Square::random(&mut rng, mode, node));
-        let Some(to) = old.map(|old| &squares[old]).or(new.as_ref()) else {
-            continue;
-        };
-
-        let street = street(&mut rng, from, to, dir);
-        let mut tiles = street.clone();
-        tiles.extend(new.iter().flat_map(Square::tiles));
-        if tiles.iter().all(|&(at, tile)| fits(&map, at, tile)) {
-            for (at, tile) in tiles {
-                map.set(at, tile);
+    // Now and then a zone has no neighbour that a street could come from; then the next try counts.
+    (0..)
+        .find_map(|attempt: u64| {
+            let mut rng = StdRng::seed_from_u64(seed ^ attempt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let (zones, districts) = zones::draw(&mut rng, mode);
+            let plan = Plan::grow(&mut rng, mode, &districts)?;
+            info!("Zones: {zones:?}");
+            for District { zone, base, plots } in &districts {
+                let centre = plots[0].at * BLOCK;
+                info!("{zone:?} around tile {centre} on level {base}");
             }
-            streets.push(Street {
-                tiles: street.len(),
-                ends: [index, old.unwrap_or(squares.len())],
-            });
-            squares.extend(new);
+            Some(plan.finish(seed, &mut rng, mode, &districts))
+        })
+        .expect("some attempt works")
+}
+
+/// The bare platforms and streets of a city.
+struct Plan {
+    map: HyperMap,
+    squares: Vec<Square>,
+    streets: Vec<Street>,
+    entrances: Entrances,
+}
+
+impl Plan {
+    /// Grows out from the spawn square until the city is dense enough and every district is linked
+    /// to it; `None` if that fails.
+    fn grow(rng: &mut StdRng, mode: Mode, districts: &[District]) -> Option<Self> {
+        let mut map = HyperMap::default();
+        let (first, last) = mode.blocks();
+
+        // The player spawns on this one, so it does not move.
+        let mut spawn = Square::random(rng, mode, IVec3::ZERO);
+        let half = (spawn.high - spawn.low) / 2;
+        (spawn.low, spawn.high, spawn.height) = (-half, half, 0);
+        spawn.reach_wall(mode);
+        let mut squares = vec![spawn];
+        let mut streets = Vec::new();
+        let mut entrances = Entrances::default();
+
+        // The platforms of the districts stand from the start. Streets go on from them once one has
+        // reached them.
+        let mut district_of: HashMap<IVec2, usize> = HashMap::default();
+        for (i, district) in districts.iter().enumerate() {
+            district_of.extend(district.plots.iter().map(|plot| (plot.at, i)));
+            squares.extend(district.squares(mode));
         }
+        for (at, tile) in squares.iter().flat_map(Square::tiles) {
+            map.set(at, tile);
+        }
+        let mut nodes: HashMap<IVec3, usize> = squares
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.node, i))
+            .collect();
+        let mut linked = vec![false; districts.len()];
+        let mut open = vec![0];
+
+        let size = last - first + 1;
+        let chaotic = (size.x * size.y) as usize - district_of.len();
+        let wanted = (chaotic as f32 * SQUARES) as usize;
+        let mut built = vec![0; size.z as usize];
+        for _ in 0..ATTEMPTS {
+            if built.iter().all(|&n| n >= wanted) && linked.iter().all(|&linked| linked) {
+                break;
+            }
+            let index = open[rng.random_range(0..open.len())];
+            let from = &squares[index];
+            let dir = DIRECTIONS[rng.random_range(0..4)];
+            let node = from.node + dir.extend(rng.random_range(-1..=1));
+            if node != node.clamp(first, last) {
+                continue;
+            }
+            let here = district_of.get(&from.node.truncate());
+            let there = district_of.get(&node.truncate());
+            let old = nodes.get(&node).copied();
+            // Inside a district everything is joined already, and only its own squares go there.
+            if there.is_some() && (here == there || old.is_none())
+                || old.is_some_and(|old| squares[old].ground == Ground::Roof)
+            {
+                continue;
+            }
+            let chance = if here.or(there).is_some() {
+                ENTRANCE_CHANCE
+            } else {
+                LOOP_CHANCE
+            };
+            let joins = there.filter(|&&district| !linked[district]);
+            if old.is_some() && joins.is_none() && !rng.random_bool(chance) {
+                continue;
+            }
+            let new = old.is_none().then(|| Square::random(rng, mode, node));
+            let Some(to) = old.map(|old| &squares[old]).or(new.as_ref()) else {
+                continue;
+            };
+
+            let Some(street) = street(rng, from, to, dir) else {
+                continue;
+            };
+            let mut tiles = street.clone();
+            tiles.extend(new.iter().flat_map(Square::tiles));
+            if tiles.iter().all(|&(at, tile)| fits(&map, at, tile)) {
+                for (at, tile) in tiles {
+                    map.set(at, tile);
+                }
+                if here.is_some() {
+                    entrances.insert((from.node, dir), true);
+                }
+                if there.is_some() {
+                    // Between two buildings one door is enough.
+                    entrances.insert((node, -dir), here.is_none());
+                }
+                streets.push(Street {
+                    tiles: street.len(),
+                    ends: [index, old.unwrap_or(squares.len())],
+                });
+                if let Some(&district) = joins {
+                    linked[district] = true;
+                    open.extend((0..squares.len()).filter(|&i| {
+                        squares[i].ground != Ground::Roof
+                            && district_of.get(&squares[i].node.truncate()) == Some(&district)
+                    }));
+                }
+                if let Some(new) = new {
+                    built[(node.z - first.z) as usize] += 1;
+                    nodes.insert(node, squares.len());
+                    open.push(squares.len());
+                    squares.push(new);
+                }
+            }
+        }
+        let dense = built.iter().all(|&n| n * 2 >= wanted);
+        (dense && linked.into_iter().all(|linked| linked)).then_some(Self {
+            map,
+            squares,
+            streets,
+            entrances,
+        })
     }
-    if mode == Mode::Ground {
-        lay_ground(&mut map);
+
+    /// Supports, then what the zones and the chaos put on the platforms.
+    fn finish(
+        mut self,
+        seed: u64,
+        rng: &mut StdRng,
+        mode: Mode,
+        districts: &[District],
+    ) -> (HyperMap, Structure) {
+        let map = &mut self.map;
+        let mut structure = Structure::support(mode, &self.squares, &self.streets);
+        // Its own random stream, so that crates never change the layout of a seed.
+        let mut loose = StdRng::seed_from_u64(seed ^ 0xC4A7_0000);
+        zones::fit_out(
+            rng,
+            &mut loose,
+            map,
+            &mut structure,
+            districts,
+            &self.squares,
+            &self.entrances,
+        );
+        // After the zones, whose stairs and lifts reach into the ground.
+        if mode == Mode::Ground {
+            lay_ground(map);
+        }
+        // Its own random stream, so that looks never change the layout of a seed.
+        let mut looks = StdRng::seed_from_u64(seed ^ 0x3A7E_0000);
+        build_walls(rng, &mut looks, map, &structure);
+        (self.map, structure)
     }
-    let structure = Structure::support(mode, &squares, &streets);
-    // Its own random stream, so that looks never change the layout of a seed.
-    let mut looks = StdRng::seed_from_u64(seed ^ 0x3A7E_0000);
-    build_walls(&mut rng, &mut looks, &mut map, &structure);
-    (map, structure)
+}
+
+/// The block whose middle is nearest.
+pub(crate) fn block(at: IVec2) -> IVec2 {
+    (at + BLOCK / 2).div_euclid(IVec2::splat(BLOCK))
+}
+
+/// The zone a tile lies in, whoever built it.
+pub(super) fn zone(map: &HyperMap, at: IVec2) -> Zone {
+    map.zones.get(&block(at)).copied().unwrap_or(Zone::Chaotic)
 }
 
 /// The ground platform: dirt wherever there is headroom for it. What is too low to walk under, such
@@ -243,7 +375,8 @@ fn build_rooms(
 /// Rooms, then straight runs of walls at random places. Each run claims the tiles along both its sides and one
 /// more at either end, so there is always a way around it and every tile stays reachable.
 fn build_walls(rng: &mut StdRng, looks: &mut StdRng, map: &mut HyperMap, structure: &Structure) {
-    let tiles = sorted(map);
+    let mut tiles = sorted(map);
+    tiles.retain(|&(at, _)| zone(map, at) == Zone::Chaotic);
     // The player spawns where these four tiles meet.
     let mut claimed = HashSet::from([(-1, -1), (-1, 0), (0, -1), (0, 0)].map(|at| (at.into(), 0)));
     claimed.extend(structure.footprints());
@@ -262,7 +395,13 @@ fn build_walls(rng: &mut StdRng, looks: &mut StdRng, map: &mut HyperMap, structu
         let free = |at| is_free(map, &claimed, at, tile);
         let inside = row.iter().all(|&at| free(at + side));
         let outside = row.iter().all(|&at| map.joined(at, tile, side).is_none());
-        if !row.iter().all(|&at| free(at)) || !(inside || outside) {
+        // The player needs more than what the wall leaves of its tile, so nothing may stand behind it.
+        let roomy = row.iter().all(|&at| {
+            map.joined(at, tile, -side).is_none()
+                || map.walkable(at, tile, -side).is_some()
+                    && !structure.fills(at - side, tile.height, tile.height + 1)
+        });
+        if !row.iter().all(|&at| free(at)) || !(inside || outside) || !roomy {
             continue;
         }
         claimed.extend(
@@ -283,7 +422,8 @@ fn build_walls(rng: &mut StdRng, looks: &mut StdRng, map: &mut HyperMap, structu
 }
 
 /// The tiles between the facing edges of two neighbouring squares, with stairs somewhere on the way.
-fn street(rng: &mut StdRng, from: &Square, to: &Square, dir: IVec2) -> Vec<(IVec2, Tile)> {
+/// `None` if they are too close for the stairs.
+fn street(rng: &mut StdRng, from: &Square, to: &Square, dir: IVec2) -> Option<Vec<(IVec2, Tile)>> {
     let (ground, half_width) =
         [(Ground::Asphalt, 2), (Ground::Cobble, 1), (Ground::Dirt, 1)][rng.random_range(0..3)];
     // Distances along `dir`; the street runs on the block centre line, which every square covers.
@@ -294,7 +434,9 @@ fn street(rng: &mut StdRng, from: &Square, to: &Square, dir: IVec2) -> Vec<(IVec
 
     let climb = to.height - from.height;
     let steps = climb.abs() / STAIRS_RISE;
-    debug_assert!(steps <= length, "no room for the stairs");
+    if steps > length {
+        return None;
+    }
     let first = rng.random_range(0..=length - steps);
 
     let mut tiles = Vec::new();
@@ -310,7 +452,7 @@ fn street(rng: &mut StdRng, from: &Square, to: &Square, dir: IVec2) -> Vec<(IVec
             tiles.push((dir * (start + i) + line + side * w, tile));
         }
     }
-    tiles
+    Some(tiles)
 }
 
 /// Whether the tile keeps headroom to everything already in its column.
@@ -338,11 +480,68 @@ mod tests {
             .expect("no tile at spawn")
     }
 
+    /// The tiles that no zone has built.
+    fn chaotic(map: &HyperMap) -> impl Iterator<Item = (IVec2, Tile)> {
+        map.tiles()
+            .filter(|&(at, _)| zone(map, at) == Zone::Chaotic)
+    }
+
+    fn chaotic_doors(map: &HyperMap) -> Vec<Doorway> {
+        let doors = map.doors.iter().copied();
+        doors
+            .filter(|door| zone(map, door.at) == Zone::Chaotic)
+            .collect()
+    }
+
     /// Every mode with every seed, named for messages.
     fn cities() -> impl Iterator<Item = (String, (HyperMap, Structure))> {
         Mode::ALL.into_iter().flat_map(|mode| {
             SEEDS.map(move |seed| (format!("seed {seed} {mode:?}"), build(seed, mode)))
         })
+    }
+
+    /// A wall leaves too little of its tile for the player when something stands on the other side.
+    #[test]
+    fn the_player_fits_through_to_every_tile() {
+        for (city, (map, structure)) in cities() {
+            let fills = |at, tile: Tile| structure.fills(at, tile.height, tile.height + 1);
+            let wide = |at: IVec2, tile: Tile| {
+                !fills(at, tile)
+                    && DIRECTIONS.into_iter().all(|side| {
+                        !tile.has_wall(side)
+                            || map.joined(at, tile, -side).is_none()
+                            || map
+                                .walkable(at, tile, -side)
+                                .is_some_and(|next| !fills(at - side, next))
+                    })
+            };
+            let mut seen = HashSet::from([(IVec2::ZERO, 0)]);
+            let mut open = vec![(IVec2::ZERO, spawn_tile(&map))];
+            while let Some((at, tile)) = open.pop() {
+                for step in DIRECTIONS {
+                    if let Some(next) = map.walkable(at, tile, step)
+                        && wide(at + step, next)
+                        && seen.insert((at + step, next.height))
+                    {
+                        open.push((at + step, next));
+                    }
+                }
+            }
+            // Single tiles, in corners behind furniture, may be cut off, but no more than that.
+            for (at, tile) in map.tiles() {
+                let cut_off = |at, tile: Tile| {
+                    tile.ground != Ground::Roof
+                        && wide(at, tile)
+                        && !seen.contains(&(at, tile.height))
+                };
+                let pocket = cut_off(at, tile)
+                    && DIRECTIONS.into_iter().any(|step| {
+                        map.walkable(at, tile, step)
+                            .is_some_and(|next| cut_off(at + step, next))
+                    });
+                assert!(!pocket, "{city}: {at} {tile:?} {:?}", zone(&map, at));
+            }
+        }
     }
 
     #[test]
@@ -362,7 +561,9 @@ mod tests {
                     }
                 }
             }
-            let open = map.tiles().filter(|&(at, tile)| !column(at, tile.height));
+            let open = map
+                .tiles()
+                .filter(|&(at, tile)| tile.ground != Ground::Roof && !column(at, tile.height));
             assert_eq!(seen.len(), open.count(), "{seed}");
         }
     }
@@ -438,8 +639,7 @@ mod tests {
     fn some_squares_hold_a_closed_room() {
         for (seed, (map, _)) in cities() {
             // Runs are straight, so only rooms have tiles with two walls: their corners.
-            let corners = map
-                .tiles()
+            let corners = chaotic(&map)
                 .filter(|(_, tile)| tile.walls.iter().filter(|&&wall| wall).count() == 2)
                 .count();
             println!("{seed}: {} rooms", corners / 4);
@@ -450,12 +650,12 @@ mod tests {
     #[test]
     fn every_room_has_a_door_between_walls_of_its_material() {
         for (seed, (map, _)) in cities() {
-            let corners = map
-                .tiles()
+            let corners = chaotic(&map)
                 .filter(|(_, tile)| tile.walls.iter().filter(|&&wall| wall).count() == 2)
                 .count();
-            assert_eq!(map.doors.len(), corners / 4, "{seed}");
-            for door in &map.doors {
+            let doors = chaotic_doors(&map);
+            assert_eq!(doors.len(), corners / 4, "{seed}");
+            for door in &doors {
                 let tile = |at| {
                     let found = map
                         .column(at)
@@ -479,8 +679,7 @@ mod tests {
     fn a_city_uses_two_to_four_wall_materials_and_every_material_turns_up() {
         let mut seen = HashSet::new();
         for seed in 0..40 {
-            let materials: HashSet<_> = generate(seed)
-                .tiles()
+            let materials: HashSet<_> = chaotic(&generate(seed))
                 .filter(|(_, tile)| tile.walls.contains(&true))
                 .map(|(_, tile)| tile.material)
                 .collect();
@@ -494,7 +693,7 @@ mod tests {
     fn a_city_uses_two_to_four_door_models_and_every_model_turns_up() {
         let mut seen = HashSet::new();
         for seed in 0..40 {
-            let doors = generate(seed).doors;
+            let doors = chaotic_doors(&generate(seed));
             let models: HashSet<_> = doors.iter().map(|door| door.model).collect();
             assert!(models.len() <= 4, "seed {seed}");
             assert!(models.len() >= doors.len().min(2), "seed {seed}");
@@ -546,7 +745,7 @@ mod tests {
         };
         assert_eq!(
             [1, 42].map(hash),
-            [11148211081283092537, 14680715902381799599]
+            [6140248816736449382, 11545605165012616835]
         );
     }
 }

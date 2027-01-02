@@ -11,9 +11,9 @@ use bevy::{light::NotShadowCaster, platform::collections::HashMap};
 use super::grid::Grid;
 use super::switch::{Bulb, FixtureId, LampLight, Led, Leds};
 use super::{Kind, PowerMap, WIRE_RADIUS, Wire};
-use crate::interaction::Interactable;
 use crate::rendering::{fallback::FallbackBox, palette::CityPalette};
 use crate::world::WorldConfig;
+use crate::{core::session::GamePhase, interaction::Interactable};
 
 /// Emissive strength of lit bulbs and LEDs.
 const GLOW: f32 = 8.0;
@@ -27,6 +27,8 @@ fn lamp_look(kind: Kind, palette: CityPalette) -> (Color, f32, f32) {
     match kind {
         Kind::LampPost => (Color::srgb(1.0, 0.72, 0.35), 250_000.0, 8.0),
         Kind::ShortLight => (palette.neon(0.0), 100_000.0, 6.0),
+        Kind::RoomLight => (Color::srgb(0.90, 0.94, 1.0), 200_000.0, 7.0),
+        Kind::HallLight => (Color::srgb(1.0, 0.88, 0.70), 700_000.0, 13.0),
         _ => (Color::srgb(0.85, 0.92, 1.0), 60_000.0, 5.0),
     }
 }
@@ -97,7 +99,10 @@ pub(super) fn spawn_power(
         let size = spec.size;
         // shortcut: one box per fixture, so a transformer can (above head height) has no collider;
         // add one if jumping through it shows. Ceiling lights hang above head height too.
-        if fixture.kind != Kind::CeilingLight {
+        if !matches!(
+            fixture.kind,
+            Kind::CeilingLight | Kind::RoomLight | Kind::HallLight
+        ) {
             shapes.push((
                 fixture.transform.transform_point(Vec3::Y * size.y / 2.0),
                 fixture.transform.rotation,
@@ -108,6 +113,7 @@ pub(super) fn spawn_power(
         let model = models[fixture.kind as usize].clone();
         let mut entity = commands.spawn((
             Name::new(spec.name),
+            DespawnOnExit(GamePhase::Playing),
             fixture.transform,
             Visibility::default(),
             FixtureId(id),
@@ -152,7 +158,11 @@ pub(super) fn spawn_power(
         }
         if matches!(
             fixture.kind,
-            Kind::Box | Kind::Panel | Kind::TransformerPole | Kind::TransformerPad
+            Kind::Box
+                | Kind::Panel
+                | Kind::MainPanel
+                | Kind::TransformerPole
+                | Kind::TransformerPad
         ) {
             entity.with_child((
                 Name::new("Status LED"),
@@ -179,6 +189,7 @@ pub(super) fn spawn_power(
     }
     commands.spawn((
         Name::new("Power grid collider"),
+        DespawnOnExit(GamePhase::Playing),
         RigidBody::Static,
         Collider::compound(shapes),
         Transform::default(),
@@ -186,6 +197,7 @@ pub(super) fn spawn_power(
     if !power.wires.is_empty() {
         commands.spawn((
             Name::new("Wires"),
+            DespawnOnExit(GamePhase::Playing),
             Mesh3d(meshes.add(wire_mesh(&power.wires))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: Color::srgb(0.05, 0.05, 0.06),

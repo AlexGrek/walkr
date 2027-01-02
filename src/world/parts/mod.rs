@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     doors::MODELS,
+    hoists::Hoist,
+    lifts::Lift,
     map::{DIRECTIONS, Doorway, Ground, HyperMap, THICKNESS, Tile, WallMaterial},
+    zones::Furniture,
 };
 
 /// Longest edge of a block, so that a typing error does not fill the memory.
@@ -23,6 +26,9 @@ pub struct MapPart {
     /// Later blocks replace earlier ones where they overlap.
     pub tiles: Vec<Block>,
     pub doors: Vec<Door>,
+    pub furniture: Vec<Furniture>,
+    pub lifts: Vec<Lift>,
+    pub hoists: Vec<Hoist>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +39,8 @@ pub enum Extra {
     Power,
     Props,
     Enemies,
+    /// The elevators and monorails, with the server; the player arrives at the first station.
+    Stations,
 }
 
 /// A rectangle of equal tiles. Heights are in subheights, 10 to 0.9 m.
@@ -54,6 +62,9 @@ pub struct Block {
     /// Every tile of the block has a wall on each of these sides.
     #[serde(default)]
     walls: Vec<Side>,
+    /// How far walls hang below the slab on each side, in the order +x, -x, +y, -y.
+    #[serde(default)]
+    drops: [i32; 4],
     #[serde(default)]
     material: WallMaterial,
 }
@@ -121,6 +132,9 @@ impl MapPart {
             whole.extras.extend(part.extras);
             whole.tiles.extend(part.tiles);
             whole.doors.extend(part.doors);
+            whole.furniture.extend(part.furniture);
+            whole.lifts.extend(part.lifts);
+            whole.hoists.extend(part.hoists);
             files += 1;
         }
         if files == 0 {
@@ -149,12 +163,16 @@ impl MapPart {
                     "tiles at {at}: size must be 1 to {MAX_SIZE} each way"
                 ));
             }
+            if block.drops.iter().any(|&drop| drop < 0) {
+                return Err(format!("tiles at {at}: drops must not be negative"));
+            }
             if block.thickness < 1 {
                 return Err(format!("tiles at {at}: thickness must be at least 1"));
             }
             let flat = Tile {
                 stairs: block.stairs.map(Side::direction),
                 thickness: block.thickness,
+                drops: block.drops,
                 material: block.material,
                 ..Tile::flat(block.ground, block.height)
             };
@@ -192,6 +210,9 @@ impl MapPart {
             }
             map.doors.push(way);
         }
+        map.furniture.clone_from(&self.furniture);
+        map.lifts.clone_from(&self.lifts);
+        map.hoists.clone_from(&self.hoists);
         Ok(map)
     }
 }
@@ -214,6 +235,7 @@ impl From<&HyperMap> for MapPart {
                     .into_iter()
                     .filter(|side| tile.has_wall(side.direction()))
                     .collect(),
+                drops: tile.drops,
                 material: tile.material,
             };
             if let Some(last) = blocks.last_mut()
@@ -242,6 +264,9 @@ impl From<&HyperMap> for MapPart {
             extras: Vec::new(),
             tiles: blocks,
             doors: doors.collect(),
+            furniture: map.furniture.clone(),
+            lifts: map.lifts.clone(),
+            hoists: map.hoists.clone(),
         }
     }
 }

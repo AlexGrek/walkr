@@ -10,7 +10,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use super::generator::{HEADROOM, centre, open, pipe_in, world};
 use super::{Fixture, Kind, PowerMap, Wire};
-use crate::world::generator::BLOCK;
+use crate::world::generator::block;
 use crate::world::map::{DIRECTIONS, Ground, HyperMap, STAIRS_RISE, SUBHEIGHT_SIZE, Tile};
 use crate::world::pipes::PipeMap;
 
@@ -32,14 +32,9 @@ const SHORT_TOP: i32 = (Kind::ShortLight.spec().size.y / SUBHEIGHT_SIZE + 0.5) a
 /// The area of each flat tile, by column and surface height.
 pub(super) type Areas = HashMap<(IVec2, i32), u32>;
 
-/// The block a tile belongs to. A square lies well inside its block, so cutting areas at block
-/// edges splits the streets between squares halfway and gives each square its own area.
-pub(super) fn block(at: IVec2) -> IVec2 {
-    (at + BLOCK / 2).div_euclid(IVec2::splat(BLOCK))
-}
-
 /// Flat tiles at one height whose surfaces join with no wall between them, within one block,
-/// numbered in the order of `tiles`: a square and the level stubs of its streets.
+/// numbered in the order of `tiles`: a square and the level stubs of its streets. Cutting areas at
+/// block edges splits the streets between squares halfway and gives each square its own area.
 pub(super) fn areas(map: &HyperMap, tiles: &[(IVec2, Tile)]) -> Areas {
     let mut areas = Areas::new();
     let mut next = 0;

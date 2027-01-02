@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{f32::consts::TAU, time::Duration};
 
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy, window::PrimaryWindow};
 
@@ -11,8 +11,8 @@ use crate::{
 
 use super::{
     HudPlugin,
+    lag::HudPivot,
     panel::{Bar, DEPTH, HudPanel, Part, Segment, fill_color},
-    spring::HudPivot,
     threat::ThreatArrow,
 };
 
@@ -74,6 +74,33 @@ fn threat_arrow(app: &mut App) -> (Visibility, UiTransform) {
         .single(app.world())
         .unwrap();
     (*visibility, *transform)
+}
+
+#[test]
+fn threat_arrow_gets_more_opaque_with_distance() {
+    let mut app = app();
+    let enemy = app
+        .world_mut()
+        .spawn((Mood::Excited, Transform::default()))
+        .id();
+    let mut arrow = app
+        .world_mut()
+        .query_filtered::<&Children, With<ThreatArrow>>();
+    let range = 5.0 * TILE_SIZE;
+    for (distance, expected_alpha) in [(0.0, 0.30), (range / 2.0, 0.49), (range, 0.68)] {
+        app.world_mut()
+            .get_mut::<Transform>(enemy)
+            .unwrap()
+            .translation
+            .z = distance;
+        app.update();
+        let arms = arrow.single(app.world()).unwrap();
+        assert_eq!(arms.len(), 2);
+        for arm in arms.iter() {
+            let alpha = app.world().get::<BackgroundColor>(arm).unwrap().0.alpha();
+            assert!((alpha - expected_alpha).abs() < 1e-5);
+        }
+    }
 }
 
 #[test]
@@ -186,7 +213,7 @@ fn camera_translation_does_not_move_bar() {
 }
 
 #[test]
-fn camera_rotation_lags_and_rubber_bands_back() {
+fn fast_camera_turn_lags_and_settles_without_overshoot() {
     let mut app = app();
     app.world_mut()
         .query_filtered::<&mut LookAngles, With<Player>>()
@@ -196,25 +223,43 @@ fn camera_rotation_lags_and_rubber_bands_back() {
     app.update();
 
     let (initial_yaw, pitch, roll) = pivot_transform(&mut app).rotation.to_euler(EulerRot::YXZ);
-    assert!(initial_yaw < -0.1, "expected lag < 0, got {initial_yaw}");
+    assert!(
+        initial_yaw.to_degrees() < -2.0,
+        "expected visible lag, got {initial_yaw} rad"
+    );
     assert!(pitch.abs() < 1e-5 && roll.abs() < 1e-5);
 
-    let mut max_yaw = initial_yaw;
-    for _ in 0..120 {
+    let mut previous_yaw = initial_yaw;
+    for _ in 0..32 {
         app.update();
         let (yaw, _, _) = pivot_transform(&mut app).rotation.to_euler(EulerRot::YXZ);
-        max_yaw = max_yaw.max(yaw);
+        assert!(
+            yaw >= previous_yaw && yaw <= 0.0,
+            "lag moved from {previous_yaw} to {yaw} rad"
+        );
+        previous_yaw = yaw;
     }
-    assert!(
-        max_yaw > 0.01,
-        "expected rubber-band overshoot, got {max_yaw}"
-    );
-    assert!(
-        pivot_transform(&mut app)
-            .rotation
-            .angle_between(Quat::IDENTITY)
-            < 1e-3
-    );
+    assert!(previous_yaw.abs().to_degrees() < 0.01);
+}
+
+#[test]
+fn slow_and_moderate_camera_turns_keep_panel_nearly_still() {
+    for speed in [45.0_f32, 180.0] {
+        let mut app = app();
+        for frame in 1..=140 {
+            app.world_mut()
+                .query_filtered::<&mut LookAngles, With<Player>>()
+                .single_mut(app.world_mut())
+                .unwrap()
+                .yaw = (speed.to_radians() * frame as f32 / 64.0) % TAU;
+            app.update();
+            let (yaw, _, _) = pivot_transform(&mut app).rotation.to_euler(EulerRot::YXZ);
+            assert!(
+                yaw.abs().to_degrees() < 0.25,
+                "panel moved {yaw} rad at {speed}°/s"
+            );
+        }
+    }
 }
 
 #[test]
@@ -322,7 +367,8 @@ fn respawning_snaps_bar_without_whip() {
         pivot_transform(&mut app)
             .rotation
             .angle_between(Quat::IDENTITY)
-            > 0.1
+            .to_degrees()
+            > 2.0
     );
 
     app.world_mut()

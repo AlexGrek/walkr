@@ -1,21 +1,26 @@
 //! The health and energy strips share a tilted 3D panel in the top-left corner. An overlay camera
-//! renders the panel, and an underdamped spring makes it lag behind look rotations.
+//! renders the panel, and fast look rotations ease it away from its resting position.
 
+pub(crate) mod arrow;
+mod lag;
 mod panel;
-mod spring;
 #[cfg(test)]
 mod tests;
 mod threat;
 
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::{
+    camera::{Hdr, visibility::RenderLayers},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    prelude::*,
+};
 
 use crate::{
-    core::session::game_start,
+    core::session::{GamePhase, game_start},
     player::{LifeState, PlayerCamera},
 };
 
+use lag::{HudPivot, PanelLag, reset_panel_lag, update_panel_lag};
 use panel::{panel_bundle, update_panel};
-use spring::{HudPivot, RubberBand, reset_rubber_band, update_rubber_band};
 
 const HUD_LAYER: usize = 1;
 
@@ -26,11 +31,11 @@ impl Plugin for HudPlugin {
         let start = game_start(app);
         app.add_plugins(threat::ThreatPlugin)
             .add_systems(start, spawn_hud)
-            .add_systems(OnEnter(LifeState::Respawning), reset_rubber_band)
-            .add_systems(OnEnter(LifeState::Alive), reset_rubber_band)
+            .add_systems(OnEnter(LifeState::Respawning), reset_panel_lag)
+            .add_systems(OnEnter(LifeState::Alive), reset_panel_lag)
             .add_systems(
                 RunFixedMainLoop,
-                (sync_hud_camera, update_rubber_band, update_panel)
+                (sync_hud_camera, update_panel_lag, update_panel)
                     .chain()
                     .in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
             );
@@ -49,8 +54,15 @@ fn spawn_hud(
     // while menus and the death screen still draw on top through Bevy's highest-order UI pick.
     commands.spawn((
         Name::new("HUD camera"),
+        DespawnOnExit(GamePhase::Playing),
         HudCamera,
         Camera3d::default(),
+        // Match the player camera's target format and sample count so the overlay loads
+        // its completed image. That image has already been tone-mapped.
+        Hdr,
+        Msaa::Off,
+        Tonemapping::None,
+        DebandDither::Disabled,
         Camera {
             order: 1,
             clear_color: ClearColorConfig::None,
@@ -61,8 +73,9 @@ fn spawn_hud(
     ));
     commands.spawn((
         Name::new("HUD pivot"),
+        DespawnOnExit(GamePhase::Playing),
         HudPivot,
-        RubberBand::default(),
+        PanelLag::default(),
         Transform::IDENTITY,
         Visibility::default(),
         children![panel_bundle(&mut meshes, &mut materials)],

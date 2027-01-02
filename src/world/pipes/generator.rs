@@ -13,6 +13,8 @@ const PIPELINES: usize = 60;
 const ATTEMPTS: u32 = 1000;
 /// Far more of them fail where a pipeline must be held by a platform.
 const HELD_ATTEMPTS: u32 = 10_000;
+/// That many for each of these tiles in the map, rounded down, but for one at least.
+const TILES: usize = 12_000;
 const MIN_CELLS: usize = 4;
 const MAX_CELLS: usize = 30;
 const TURN_CHANCE: f64 = 0.2;
@@ -44,7 +46,7 @@ fn cell(map: &HyperMap, structure: &Structure, at: IVec3) -> Cell {
         let top = tile.height + tile.stairs.map_or(0, |_| STAIRS_RISE);
         let door = map.is_doorway(column, tile.height);
         let headroom = if door { WALL_HEIGHT } else { HEADROOM };
-        if tile.height - tile.thickness >= high || low >= top + headroom {
+        if tile.bottom() >= high || low >= top + headroom {
             continue;
         }
         if door
@@ -74,8 +76,9 @@ pub fn generate(map: &HyperMap, structure: &Structure, seed: u64) -> PipeMap {
     } else {
         ATTEMPTS
     };
-    for _ in 0..attempts {
-        if built == PIPELINES || tiles.is_empty() {
+    let scale = (tiles.len() / TILES).max(1);
+    for _ in 0..attempts as usize * scale {
+        if built == PIPELINES * scale || tiles.is_empty() {
             break;
         }
         let (at, tile) = tiles[rng.random_range(0..tiles.len())];

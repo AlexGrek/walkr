@@ -3,8 +3,9 @@
 //! state: switches, intact wires and what that leaves powered. Fixtures and wires share one mesh
 //! for the wires and one compound collider.
 
-mod generator;
-mod grid;
+mod buildings;
+pub(super) mod generator;
+pub(super) mod grid;
 mod lights;
 mod spawn;
 mod switch;
@@ -16,7 +17,7 @@ use bevy::prelude::*;
 use super::parts::{Extra, wants};
 use super::pipes::PipeMap;
 use super::{WorldConfig, WorldSetup};
-use crate::core::session::game_start;
+use crate::core::session::{GamePhase, game_start};
 use crate::world::map::HyperMap;
 use crate::world::structure::Structure;
 
@@ -39,6 +40,12 @@ pub enum Kind {
     ShortLight,
     /// A lamp under a slab, with no wire: lit while a box on that slab's area is live.
     CeilingLight,
+    /// The same inside a building, lit while its main panel is live.
+    RoomLight,
+    /// Under the roof of a hall, and much brighter.
+    HallLight,
+    /// The cabinet inside a building that feeds its lights and lifts.
+    MainPanel,
 }
 
 pub struct Spec {
@@ -59,7 +66,7 @@ pub struct Lamp {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Box,
         Kind::Panel,
         Kind::Pole,
@@ -68,6 +75,9 @@ impl Kind {
         Kind::LampPost,
         Kind::ShortLight,
         Kind::CeilingLight,
+        Kind::RoomLight,
+        Kind::HallLight,
+        Kind::MainPanel,
     ];
 
     pub const fn spec(self) -> Spec {
@@ -132,6 +142,30 @@ impl Kind {
                     size: Vec3::new(0.36, 0.02, 0.12),
                 }),
             },
+            Kind::RoomLight => Spec {
+                name: "Room light",
+                model: "light_ceiling",
+                size: Vec3::new(0.45, 0.09, 0.18),
+                lamp: Some(Lamp {
+                    centre: Vec3::new(0.0, -0.01, 0.0),
+                    size: Vec3::new(0.36, 0.02, 0.12),
+                }),
+            },
+            Kind::HallLight => Spec {
+                name: "Hall light",
+                model: "light_ceiling",
+                size: Vec3::new(0.45, 0.09, 0.18),
+                lamp: Some(Lamp {
+                    centre: Vec3::new(0.0, -0.01, 0.0),
+                    size: Vec3::new(0.36, 0.02, 0.12),
+                }),
+            },
+            Kind::MainPanel => Spec {
+                name: "Main panel",
+                model: "electric_panel",
+                size: Vec3::new(0.54, 0.81, 0.18),
+                lamp: None,
+            },
         }
     }
 }
@@ -180,6 +214,8 @@ pub struct PowerMap {
     pub claimed: HashSet<IVec2>,
     /// Where trunk cables bring power in from outside; always live.
     pub feeds: Vec<Vec3>,
+    /// The area each lift of the map draws from, in the same order.
+    pub lift_areas: Vec<Option<u32>>,
 }
 
 pub struct PowerPlugin;
@@ -197,6 +233,7 @@ impl Plugin for PowerPlugin {
                     spawn::spawn_power.in_set(WorldSetup::Spawn),
                 ),
             )
+            .add_systems(OnExit(GamePhase::Playing), clear_power)
             .add_systems(
                 Update,
                 (
@@ -206,6 +243,12 @@ impl Plugin for PowerPlugin {
                     .chain(),
             );
     }
+}
+
+fn clear_power(mut power: ResMut<PowerMap>, mut commands: Commands) {
+    *power = PowerMap::default();
+    commands.remove_resource::<grid::Grid>();
+    commands.remove_resource::<switch::Leds>();
 }
 
 fn generate_power(

@@ -3,17 +3,17 @@
 
 use std::f32::consts::TAU;
 
-use avian3d::prelude::*;
 use bevy::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
+use super::generator::zone;
 use super::parts::{Extra, wants};
 use super::pipes::PipeMap;
 use super::power::PowerMap;
 use super::structure::Structure;
+use super::zones::{Zone, spawn_piece};
 use super::{WorldConfig, WorldSetup};
 use crate::core::session::game_start;
-use crate::rendering::fallback::FallbackBox;
 use crate::world::map::{Ground, HyperMap, SUBHEIGHT_SIZE, TILE_SIZE};
 
 /// One kind of prop: its model, its box (width, height, depth; 9 cm voxels) and how likely a paved tile holds it.
@@ -24,7 +24,7 @@ struct Kind {
     chance: f64,
 }
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 9] = [
     Kind {
         name: "Chair",
         model: "chair",
@@ -54,6 +54,31 @@ const KINDS: [Kind; 5] = [
         model: "table",
         size: Vec3::new(0.72, 0.72, 0.72),
         chance: 1.0 / 200.0,
+    },
+    // Crates move when pushed, see `super::crates`.
+    Kind {
+        name: "Crate",
+        model: "crate_cardboard_small",
+        size: Vec3::splat(0.45),
+        chance: 1.0 / 400.0,
+    },
+    Kind {
+        name: "Crate",
+        model: "crate_cardboard_medium",
+        size: Vec3::splat(0.9),
+        chance: 1.0 / 400.0,
+    },
+    Kind {
+        name: "Crate",
+        model: "crate_plastic_small",
+        size: Vec3::splat(0.45),
+        chance: 1.0 / 400.0,
+    },
+    Kind {
+        name: "Crate",
+        model: "crate_wood_medium",
+        size: Vec3::splat(0.9),
+        chance: 1.0 / 400.0,
     },
 ];
 /// Tiles around the spawn point that stay free, so nobody spawns inside a prop.
@@ -95,6 +120,8 @@ fn prop_spots(
         .tiles()
         .filter(|(at, tile)| {
             tile.ground == Ground::Paving
+                // The other zones have their own furniture.
+                && zone(map, *at) == Zone::Chaotic
                 && tile.stairs.is_none()
                 && !near_wall(map, *at, tile.height)
                 && at.abs().max_element() > SPAWN_CLEARANCE
@@ -138,25 +165,12 @@ fn spawn_props(
     config: Res<WorldConfig>,
     assets: Res<AssetServer>,
 ) {
-    let models = KINDS.map(|k| {
-        assets.load(GltfAssetLabel::Scene(0).from_asset(format!("models/{}.glb", k.model)))
-    });
     for (kind, feet, yaw) in prop_spots(&map, &structure, &pipes, &power, config.seed) {
-        let Kind { name, size, .. } = KINDS[kind];
-        commands.spawn((
-            Name::new(name),
-            Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw)),
-            Visibility::default(),
-            RigidBody::Static,
-            children![
-                (WorldAssetRoot(models[kind].clone()), FallbackBox(size)),
-                (
-                    // The model's origin is at the feet, the box is centred on the body.
-                    Collider::cuboid(size.x, size.y, size.z),
-                    Transform::from_xyz(0.0, size.y / 2.0, 0.0),
-                ),
-            ],
-        ));
+        let Kind {
+            name, model, size, ..
+        } = KINDS[kind];
+        let place = Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw));
+        spawn_piece(&mut commands, &assets, name, model, size, place);
     }
 }
 

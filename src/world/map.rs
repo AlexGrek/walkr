@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::player;
 
+use super::{
+    hoists::Hoist,
+    lifts::Lift,
+    zones::{Furniture, Zone},
+};
+
 /// Subtiles along a tile edge. The smallest width anything in the world may have.
 pub const SUBTILES: i32 = 5;
 /// Half the player's height.
@@ -39,6 +45,19 @@ pub enum Ground {
     Asphalt,
     Cobble,
     Dirt,
+    /// Floor of an office or a shop.
+    Carpet,
+    /// Floor of a hall.
+    Concrete,
+    /// Nobody is meant to get here: on top of a building, or the pit of a lift.
+    Roof,
+}
+
+impl Ground {
+    /// Whether it is inside a building of a zone, or on top of one.
+    pub fn is_building(self) -> bool {
+        matches!(self, Ground::Carpet | Ground::Concrete | Ground::Roof)
+    }
 }
 
 /// What walls are made of.
@@ -120,7 +139,10 @@ pub struct Tile {
     pub thickness: i32,
     /// Walls on the outermost subtiles of each side, in the order of [`DIRECTIONS`].
     pub walls: [bool; 4],
-    /// Of all its walls. Means nothing on a tile without any.
+    /// How far a wall hangs below the slab on each side, in subheights. Closes the gap between the
+    /// walls of a building and its roof, and above its openings.
+    pub drops: [i32; 4],
+    /// Of all its walls, hanging ones too. Means nothing on a tile without any.
     pub material: WallMaterial,
 }
 
@@ -132,6 +154,7 @@ impl Tile {
             stairs: None,
             thickness: THICKNESS,
             walls: [false; 4],
+            drops: [0; 4],
             material: WallMaterial::Concrete,
         }
     }
@@ -142,6 +165,11 @@ impl Tile {
             *wall |= direction == side;
         }
         self
+    }
+
+    /// The lowest point of the tile, hanging walls included, in subheights.
+    pub fn bottom(&self) -> i32 {
+        self.height - self.thickness - self.drops.into_iter().max().unwrap_or(0)
     }
 
     pub fn has_wall(&self, side: IVec2) -> bool {
@@ -162,19 +190,23 @@ impl Tile {
     /// Bottom and top of the solid part of a subtile, its wall included, in subheights.
     pub fn subtile_span(&self, subtile: IVec2) -> (i32, i32) {
         let surface = self.subtile_height(subtile);
-        let wall = DIRECTIONS.into_iter().any(|side| {
+        let (mut wall, mut drop) = (0, 0);
+        for (side, side_drop) in DIRECTIONS.into_iter().zip(self.drops) {
             let next = subtile + side;
-            self.has_wall(side) && next != next.clamp(IVec2::ZERO, IVec2::splat(SUBTILES - 1))
-        });
-        let top = surface + if wall { WALL_HEIGHT } else { 0 };
-        (surface - self.thickness, top)
+            if next != next.clamp(IVec2::ZERO, IVec2::splat(SUBTILES - 1)) {
+                wall = wall.max(if self.has_wall(side) { WALL_HEIGHT } else { 0 });
+                drop = drop.max(side_drop);
+            }
+        }
+        (surface - self.thickness - drop, surface + wall)
     }
 
     /// What fills a subtile at a height, if anything does.
     pub fn skin(&self, subtile: IVec2, level: i32) -> Option<Skin> {
         let (low, high) = self.subtile_span(subtile);
         (low..high).contains(&level).then(|| {
-            if level < self.subtile_height(subtile) {
+            let surface = self.subtile_height(subtile);
+            if (surface - self.thickness..surface).contains(&level) {
                 Skin::Ground(self.ground)
             } else {
                 Skin::Wall(self.material)
@@ -203,6 +235,11 @@ impl Tile {
 pub struct HyperMap {
     chunks: HashMap<IVec2, Vec<Vec<Tile>>>,
     pub doors: Vec<Doorway>,
+    pub furniture: Vec<Furniture>,
+    pub lifts: Vec<Lift>,
+    pub hoists: Vec<Hoist>,
+    /// The zone of each block (see `generator::BLOCK`); any other block is chaotic.
+    pub zones: HashMap<IVec2, Zone>,
 }
 
 impl HyperMap {
@@ -222,6 +259,21 @@ impl HyperMap {
             .or_insert_with(|| vec![Vec::new(); CHUNK_AREA])[local_index(at)];
         column.retain(|other| layer(other) != layer(&tile));
         column.push(tile);
+    }
+
+    /// Takes out the tile at exactly this height.
+    pub fn remove(&mut self, at: IVec2, height: i32) {
+        if let Some(chunk) = self.chunks.get_mut(&chunk_of(at)) {
+            chunk[local_index(at)].retain(|tile| tile.height != height);
+        }
+    }
+
+    /// The tile whose surface is at exactly this height.
+    pub fn tile(&self, at: IVec2, height: i32) -> Option<Tile> {
+        self.column(at)
+            .iter()
+            .copied()
+            .find(|tile| tile.height == height)
     }
 
     /// The neighbour one `step` away whose surface continues that of `tile` without a height gap.

@@ -5,7 +5,7 @@
 //! an `IVec3` of tile x, tile y and layer, so `z` is up here, unlike in the world. A pipe joins the
 //! neighbouring cells its ports point at.
 
-mod generator;
+pub(super) mod generator;
 
 use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
@@ -13,7 +13,7 @@ use bevy::prelude::*;
 
 use super::parts::{Extra, wants};
 use super::{WorldConfig, WorldSetup};
-use crate::core::session::game_start;
+use crate::core::session::{GamePhase, game_start};
 use crate::rendering::fallback::FallbackBox;
 use crate::world::map::{HyperMap, SUBHEIGHT_SIZE, TILE_SIZE};
 use crate::world::structure::Structure;
@@ -50,16 +50,22 @@ pub struct PipesPlugin;
 impl Plugin for PipesPlugin {
     fn build(&self, app: &mut App) {
         let start = game_start(app);
-        app.init_resource::<PipeMap>().add_systems(
-            start,
-            (
-                generate_pipes
-                    .in_set(WorldSetup::Pipes)
-                    .run_if(wants(Extra::Pipes)),
-                spawn_pipes.in_set(WorldSetup::Spawn),
-            ),
-        );
+        app.init_resource::<PipeMap>()
+            .add_systems(
+                start,
+                (
+                    generate_pipes
+                        .in_set(WorldSetup::Pipes)
+                        .run_if(wants(Extra::Pipes)),
+                    spawn_pipes.in_set(WorldSetup::Spawn),
+                ),
+            )
+            .add_systems(OnExit(GamePhase::Playing), clear_pipes);
     }
+}
+
+fn clear_pipes(mut pipes: ResMut<PipeMap>) {
+    pipes.0.clear();
 }
 
 fn generate_pipes(
@@ -139,6 +145,7 @@ fn spawn_pipes(mut commands: Commands, pipes: Res<PipeMap>, assets: Res<AssetSer
             .clone();
         let centre = (Vec3::new(cell.x as f32, cell.z as f32, cell.y as f32) + 0.5) * TILE_SIZE;
         commands.spawn((
+            DespawnOnExit(GamePhase::Playing),
             Name::new("Pipe"),
             Transform::from_translation(centre),
             Visibility::default(),

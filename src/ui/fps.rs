@@ -7,7 +7,7 @@ use bevy::ui::UiSystems;
 use bevy::ui_widgets::Activate;
 
 use super::pause::PauseState;
-use crate::core::session::game_start;
+use crate::core::session::{GamePhase, game_start};
 
 const WINDOW_SECONDS: f64 = 2.0;
 const REFRESH_SECONDS: f64 = 0.25;
@@ -62,7 +62,9 @@ struct FpsOverlay;
 fn spawn_overlay(mut commands: Commands) {
     commands.spawn((
         Name::new("FPS overlay"),
+        DespawnOnExit(GamePhase::Playing),
         FpsOverlay,
+        FrameTimes::default(),
         Text::new("FPS --  1% low --  Stutters 0"),
         TextFont::from_font_size(13.0),
         TextColor(Color::srgb(0.65, 0.92, 0.72)),
@@ -81,7 +83,7 @@ fn spawn_overlay(mut commands: Commands) {
     ));
 }
 
-#[derive(Default)]
+#[derive(Component, Default)]
 struct FrameTimes {
     last_frame: Option<Instant>,
     frames: VecDeque<f64>,
@@ -132,10 +134,9 @@ impl FrameTimes {
 fn update_overlay(
     display: Res<FpsDisplay>,
     pause: Res<State<PauseState>>,
-    overlay: Single<(&mut Text, &mut Visibility), With<FpsOverlay>>,
-    mut times: Local<FrameTimes>,
+    overlay: Single<(&mut Text, &mut Visibility, &mut FrameTimes), With<FpsOverlay>>,
 ) {
-    let (mut text, mut visibility) = overlay.into_inner();
+    let (mut text, mut visibility, mut times) = overlay.into_inner();
     visibility.set_if_neq(if display.0 {
         Visibility::Inherited
     } else {

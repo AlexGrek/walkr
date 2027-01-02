@@ -9,6 +9,7 @@ use std::{
 use bevy::ecs::schedule::SingleThreadedExecutor;
 
 use super::*;
+use crate::player::SpawnPoint;
 use crate::world::{
     Mode, WorldConfig, WorldPlugin,
     map::{Ground, HyperMap, LEVEL, STAIRS_RISE, SUBHEIGHT_SIZE, TILE_SIZE, Tile},
@@ -115,8 +116,20 @@ fn city(mode: Mode) -> App {
     for (_, schedule) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
         schedule.set_executor(SingleThreadedExecutor::new());
     }
+    // The tours start at the origin, not in the arrival cab, which this app does not spawn.
+    app.add_systems(Startup, start_at_origin.after(crate::player::spawn_player));
     run(&mut app, 64);
     app
+}
+
+fn start_at_origin(mut commands: Commands, player: Single<Entity, With<Player>>) {
+    commands.remove_resource::<SpawnPoint>();
+    commands
+        .entity(*player)
+        .insert(crate::player::initial_state(
+            SpawnPoint::default(),
+            &crate::player::Stats::default(),
+        ));
 }
 
 fn tour(mode: Mode, level: i32) {

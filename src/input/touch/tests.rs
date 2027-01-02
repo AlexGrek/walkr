@@ -18,6 +18,9 @@ const LOOK: Vec2 = Vec2::new(600.0, 100.0);
 #[derive(Resource, Default)]
 struct Interacted(bool);
 
+#[derive(Resource, Default)]
+struct Scanned(bool);
+
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -34,6 +37,13 @@ fn app() -> App {
         Update,
         |input: Res<PlayerInput>, mut seen: ResMut<Interacted>| {
             seen.0 = input.interact;
+        },
+    )
+    .init_resource::<Scanned>()
+    .add_systems(
+        Update,
+        |input: Res<PlayerInput>, mut seen: ResMut<Scanned>| {
+            seen.0 = input.scan;
         },
     )
     // No fixed tick may run, however slow the machine: it would clear the latched presses.
@@ -213,4 +223,57 @@ fn use_button_interacts_and_shows_only_with_focus() {
     app.world_mut().resource_mut::<Focus>().0 = Some(entity);
     app.update();
     assert_eq!(use_visibility(&mut app), Visibility::Inherited);
+}
+
+#[test]
+fn throw_button_throws_and_shows_only_while_carrying() {
+    let mut app = app();
+    touch(&mut app, 1, TouchPhase::Started, throw_center(WINDOW));
+    app.update();
+    assert!(input(&app).throw && !input(&app).jump);
+    assert!(!app.world().resource::<Interacted>().0);
+    app.world_mut().spawn(crate::player::Carry::default());
+    app.update();
+    let mut buttons = app.world_mut().query::<(&Role, &Visibility)>();
+    for (role, visibility) in buttons.iter(app.world()) {
+        let hidden = matches!(role, Role::Use | Role::Throw);
+        assert_eq!(*visibility == Visibility::Hidden, hidden, "{role:?}");
+    }
+}
+
+#[test]
+fn scan_button_scans() {
+    let mut app = app();
+    touch(&mut app, 1, TouchPhase::Started, scan_center(WINDOW));
+    app.update();
+    assert!(app.world().resource::<Scanned>().0);
+    assert!(!input(&app).scan, "cleared at the end of the frame");
+    assert!(!app.world().resource::<Interacted>().0);
+}
+
+#[test]
+fn holding_the_use_button_sets_using() {
+    let mut app = app();
+    touch(&mut app, 1, TouchPhase::Started, use_center(WINDOW));
+    app.update();
+    app.update();
+    assert!(input(&app).using, "held, not just pressed");
+
+    touch(&mut app, 1, TouchPhase::Ended, use_center(WINDOW));
+    app.update();
+    assert!(!input(&app).using);
+}
+
+#[test]
+fn a_touch_makes_touch_the_device() {
+    use crate::input::InputDevice;
+
+    let mut app = app();
+    assert_eq!(
+        *app.world().resource::<InputDevice>(),
+        InputDevice::Keyboard
+    );
+    touch(&mut app, 1, TouchPhase::Started, LOOK);
+    app.update();
+    assert_eq!(*app.world().resource::<InputDevice>(), InputDevice::Touch);
 }

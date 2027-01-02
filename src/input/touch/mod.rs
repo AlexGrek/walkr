@@ -1,4 +1,4 @@
-//! Touchscreen controls: a floating joystick, jump, crouch and menu buttons, and dragging anywhere else to look.
+//! Touchscreen controls: a floating joystick, jump, crouch, use, throw, scan and menu buttons, and dragging anywhere else to look.
 //! A finger keeps the role of the spot where it landed, wherever it moves afterwards.
 
 use bevy::{input::touch::Touch, prelude::*, window::PrimaryWindow};
@@ -24,6 +24,8 @@ const JUMP_RADIUS: f32 = 50.0;
 const CROUCH_RADIUS: f32 = 40.0;
 const MENU_RADIUS: f32 = 35.0;
 const USE_RADIUS: f32 = 35.0;
+const THROW_RADIUS: f32 = 35.0;
+const SCAN_RADIUS: f32 = 35.0;
 /// Gap between the window edges and the idle controls.
 const MARGIN: f32 = 50.0;
 /// Radians per pixel of finger motion.
@@ -50,6 +52,8 @@ enum Role {
     Jump,
     Crouch,
     Use,
+    Throw,
+    Scan,
     Menu,
     Look,
 }
@@ -62,6 +66,10 @@ fn role(touch: &Touch, window: Vec2) -> Role {
         Role::Crouch
     } else if start.distance(use_center(window)) <= USE_RADIUS {
         Role::Use
+    } else if start.distance(throw_center(window)) <= THROW_RADIUS {
+        Role::Throw
+    } else if start.distance(scan_center(window)) <= SCAN_RADIUS {
+        Role::Scan
     } else if start.distance(menu_center(window)) <= MENU_RADIUS {
         Role::Menu
     } else if start.x < window.x * STICK_ZONE.x && start.y > window.y * (1.0 - STICK_ZONE.y) {
@@ -85,6 +93,17 @@ fn crouch_center(window: Vec2) -> Vec2 {
 fn use_center(window: Vec2) -> Vec2 {
     let jump = jump_center(window);
     Vec2::new(jump.x, jump.y - JUMP_RADIUS - MARGIN / 2.0 - USE_RADIUS)
+}
+
+/// Above the use button, in the same column.
+fn throw_center(window: Vec2) -> Vec2 {
+    let used = use_center(window);
+    Vec2::new(used.x, used.y - USE_RADIUS - MARGIN / 2.0 - THROW_RADIUS)
+}
+
+/// Above the crouch button, on the same row as the use button.
+fn scan_center(window: Vec2) -> Vec2 {
+    Vec2::new(crouch_center(window).x, use_center(window).y)
 }
 
 fn menu_center(window: Vec2) -> Vec2 {
@@ -141,6 +160,16 @@ fn gather_touch(
     input.interact |= touches
         .iter_just_pressed()
         .any(|touch| role(touch, window) == Role::Use);
+
+    input.throw |= touches
+        .iter_just_pressed()
+        .any(|touch| role(touch, window) == Role::Throw);
+
+    input.using |= touches.iter().any(|touch| role(touch, window) == Role::Use);
+
+    input.scan |= touches
+        .iter_just_pressed()
+        .any(|touch| role(touch, window) == Role::Scan);
 
     if touches
         .iter_just_pressed()

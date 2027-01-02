@@ -2,3 +2,6 @@
 
 # How Left Shift sprints: "hold" it down, or "toggle" with a press.
 sprint = "hold"
+
+# Starting difficulty: "junior", "middle" or "senior". The startup menu can change it.
+difficulty = "middle"

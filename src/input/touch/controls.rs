@@ -1,10 +1,15 @@
 use bevy::{prelude::*, window::PrimaryWindow};
 
-use crate::{interaction::Focus, player::LifeState, ui::pause::PauseState};
+use crate::{
+    core::session::GamePhase,
+    interaction::Focus,
+    player::{Carry, LifeState},
+    ui::pause::PauseState,
+};
 
 use super::{
-    CROUCH_RADIUS, JUMP_RADIUS, MARGIN, MENU_RADIUS, Role, STICK_RADIUS, USE_RADIUS, knob_offset,
-    role, stick_touch,
+    CROUCH_RADIUS, JUMP_RADIUS, MARGIN, MENU_RADIUS, Role, SCAN_RADIUS, STICK_RADIUS, THROW_RADIUS,
+    USE_RADIUS, knob_offset, role, stick_touch,
 };
 
 const KNOB_RADIUS: f32 = 30.0;
@@ -35,6 +40,7 @@ fn circle(radius: f32) -> Node {
 pub(super) fn spawn_controls(mut commands: Commands) {
     commands.spawn((
         Name::new("Touch controls"),
+        DespawnOnExit(GamePhase::Playing),
         TouchControls,
         Visibility::Hidden,
         Node {
@@ -84,6 +90,27 @@ pub(super) fn spawn_controls(mut commands: Commands) {
                 children![Text::new("Use")],
             ),
             (
+                Role::Throw,
+                Visibility::Hidden,
+                Node {
+                    right: px(MARGIN + JUMP_RADIUS - THROW_RADIUS),
+                    bottom: px(MARGIN * 2.0 + JUMP_RADIUS * 2.0 + USE_RADIUS * 2.0),
+                    ..circle(THROW_RADIUS)
+                },
+                BackgroundColor(IDLE_COLOR),
+                children![Text::new("Throw")],
+            ),
+            (
+                Role::Scan,
+                Node {
+                    right: px(MARGIN * 1.5 + JUMP_RADIUS * 2.0 + CROUCH_RADIUS - SCAN_RADIUS),
+                    bottom: px(MARGIN * 1.5 + JUMP_RADIUS * 2.0 + USE_RADIUS - SCAN_RADIUS),
+                    ..circle(SCAN_RADIUS)
+                },
+                BackgroundColor(IDLE_COLOR),
+                children![Text::new("Scan")],
+            ),
+            (
                 Node {
                     right: px(MARGIN),
                     top: px(MARGIN),
@@ -120,7 +147,9 @@ pub(super) fn update_controls(
     mut knob: Single<&mut Node, With<StickKnob>>,
     mut buttons: Query<(&Role, &mut BackgroundColor, &mut Visibility), Without<TouchControls>>,
     focus: Res<Focus>,
+    carry: Option<Single<&Carry>>,
 ) {
+    let carrying = carry.is_some_and(|carry| carry.is_holding());
     let window = window.size();
     let (center, offset) = match stick_touch(&touches, window) {
         Some(touch) => (touch.start_position(), knob_offset(touch)),
@@ -135,14 +164,17 @@ pub(super) fn update_controls(
     knob.top = px(STICK_RADIUS - KNOB_RADIUS + offset.y);
 
     for (button, mut color, mut visibility) in &mut buttons {
-        // The Use button only shows while there is something to use.
-        if *button == Role::Use {
-            visibility.set_if_neq(if focus.0.is_some() {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
-        }
+        // These two only show while there is something to use, put down or throw.
+        let shown = match button {
+            Role::Use => focus.0.is_some() || carrying,
+            Role::Throw => carrying,
+            _ => true,
+        };
+        visibility.set_if_neq(if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
         let held = touches.iter().any(|touch| role(touch, window) == *button);
         color.set_if_neq(BackgroundColor(if held {
             ACTIVE_COLOR

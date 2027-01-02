@@ -20,7 +20,7 @@ use bevy::{
 };
 
 use crate::{
-    core::session::game_is_playing,
+    core::session::{GamePhase, game_is_playing},
     player::{LookAngles, Player, PlayerCamera},
 };
 
@@ -60,7 +60,9 @@ impl Plugin for DebugPlugin {
 }
 
 fn watch_pipelines(pipelines: Res<PipelineCache>, mut world: ResMut<MainWorld>) {
-    let mut script = world.resource_mut::<Script>();
+    let Some(mut script) = world.get_resource_mut::<Script>() else {
+        return;
+    };
     script.settled_frames = match pipelines.waiting_pipelines().next() {
         Some(_) => 0,
         None => script.settled_frames + 1,
@@ -81,14 +83,27 @@ fn play(app: &mut App, steps: VecDeque<Step>) {
         measured: Duration::ZERO,
         measured_frames: 0,
     })
+    .add_systems(OnExit(GamePhase::Playing), stop_script)
     .add_systems(
         First,
         // Frame counts start with the city, however long it takes to build.
         run_script
-            .run_if(game_is_playing)
+            .run_if(game_is_playing.and_then(resource_exists::<Script>))
             .before(TimeSystems)
             .before(PickingSystems::Input),
     );
+}
+
+fn stop_script(world: &mut World) {
+    if let Some(script) = world.remove_resource::<Script>() {
+        if let Some(key) = script.held {
+            send_key(world, key, ButtonState::Released);
+        }
+        if let Some(point) = script.touched {
+            send_touch(world, point, TouchPhase::Canceled);
+        }
+        world.insert_resource(TimeUpdateStrategy::Automatic);
+    }
 }
 
 /// Exists only in a debug run.
