@@ -24,11 +24,13 @@ If a request conflicts with this list, the request wins: update the list. If a r
 
 | To change | Edit |
 |---|---|
-| Speeds, acceleration, slide braking, air control, jump, max slope | `MovementSettings::default()` in `src/player/movement.rs` |
+| Speeds (walk, sprint, crouch), acceleration, slide braking, air control, jump, edge reach, max slope | `MovementSettings::default()` in `src/player/movement.rs` |
 | Energy spent per second of sprinting | `SPRINT_DRAIN_PER_SECOND` in `src/player/energy.rs` |
 | Speed needed to start a slide | `MIN_SPEED_RATIO` in `src/player/slide.rs` |
-| Crouch and slide height, crouch speed, transition time, vignette | constants in `src/player/crouch.rs` |
-| Edge reach, hand spread, climb and sideways speed, letting go | constants in `src/player/grab.rs` |
+| What a point of agility, strength or speed is worth | `Stats::movement` and `throw_speed` in `src/player/stats.rs` |
+| How carrying slows the player, how crates are held | constants in `src/player/carry.rs` |
+| Crouch and slide height, transition time, vignette | constants in `src/player/crouch.rs` |
+| Lowest edge, hand spread, climb and sideways speed, letting go | constants in `src/player/grab.rs` |
 | Fall speed that starts to hurt, and that kills | `SAFE_FALL_SPEED` and `LETHAL_FALL_SPEED` in `src/player/health.rs`; the first is also the fastest fall that can grab |
 | Body size, mass, eye height, field of view | constants in `src/player/mod.rs` |
 | Keys, gamepad, hold or toggle sprint | `src/input/mod.rs`, `src/core/settings.rs`, `settings.toml` |
@@ -43,7 +45,7 @@ With speeds in m/s, accelerations in m/s² and g = 9.81:
 - Jump height: `jump_speed² / 2g`. Time in the air on flat ground: `2 * jump_speed / g`.
 - Stopping distance from a walk: `walk_speed² / (2 * ground_acceleration)`.
 - Stopping distance from a sprint: `(sprint_speed² - walk_speed²) / (2 * sprint_acceleration)` plus the walking distance.
-- Slide length from speed `v`: `(v² - c²) / (2 * slide_deceleration)`, where `c` is the crouching speed, `walk_speed * SPEED_SCALE`.
+- Slide length from speed `v`: `(v² - c²) / (2 * slide_deceleration)`, where `c` is `crouch_speed`.
 - Time from standing to a speed above walking: `walk_speed / ground_acceleration + (v - walk_speed) / sprint_acceleration`.
 
 Ground acceleration also does the braking, so less inertia always means a faster start too.
@@ -52,7 +54,8 @@ Ground acceleration also does the braking, so less inertia always means a faster
 
 - `ground_acceleration` also recovers the speed lost at kerbs and at the foot of stairs. At 40 the kerb and stairs tests failed; 60 passes.
 - A jump of 0.9 m (about 4.2 m/s) reaches the next height layer, and the player's head reaches the 2.7 m headroom kept over streets. Crossing that changes where the player can go: tell the user.
-- `HIGHEST` (2.1 m) plus the 0.74 m jump is 2.84 m: 2.7 m walls can be climbed, and the 3.6 m level above cannot be reached from the floor. Changing `jump_speed` or `HIGHEST` across those values changes where the player can go: tell the user.
+- `grab_reach` (2.1 m) plus the 0.74 m jump is 2.84 m: 2.7 m walls can be climbed, and the 3.6 m level above cannot be reached from the floor. Agility moves the sum from 2.56 m at 1 to 3.20 m at 10; below 4 the 2.7 m walls are out of reach. Changing `jump_speed`, `grab_reach` or a point of agility across those values changes where the player can go: tell the user.
+- The user's rules for speed: it changes sprinting (8.4 to 12 m/s) and crouching (1.2 to 3.0 m/s), never walking, and crouching never reaches walking speed. A test in `stats.rs` checks every value from 1 to 10.
 - The capsule cannot be lower than `2 * RADIUS` (0.8 m), so `SLIDE_HEIGHT_SCALE` cannot go below 0.445.
 - Crouching speed must stay below the speed that starts a slide, or slides end as they begin.
 - Keep `sprint_speed * MIN_SPEED_RATIO` above `walk_speed`, or crouching from a walk slides.
@@ -60,7 +63,7 @@ Ground acceleration also does the braking, so less inertia always means a faster
 ## Rules for the code
 
 - Gameplay reads `PlayerInput`, never devices. Latch a one-shot action with `|=` and clear it in `clear_pressed_actions`; a held one is rewritten every frame. Cover keyboard, gamepad and touch.
-- Movement runs in `FixedUpdate`, in this order: `walk, follow_ground, grab, jump, crouch, slide, resize_body`; `walk`, `follow_ground` and `jump` rest while an edge is held (`hands_free`). Each step relies on the earlier ones: `crouch` repeats the jump condition, and `slide` expects this tick's crouch press to be applied. Place a new step deliberately and say why in a comment.
+- Movement runs in `FixedUpdate`, in this order: `keep_hands_on, walk, follow_ground, grab, jump, crouch, slide, resize_body, carry`; `keep_hands_on` drops sprint and jump presses while a crate is carried, and `carry` comes last because it follows the player's final velocity; `walk`, `follow_ground` and `jump` rest while an edge is held (`hands_free`). Each step relies on the earlier ones: `crouch` repeats the jump condition, and `slide` expects this tick's crouch press to be applied. Place a new step deliberately and say why in a comment.
 - Spend sprint energy in `walk` only when it selects sprint speed for that tick.
 - Inertia depends on the current speed, not on the sprint key, so momentum outlasts the key.
 - While the player is held to the ground, `follow_ground` owns vertical velocity and gravity is off. Anything that launches the player must set `GravityScale` back to 1, as `jump` does, or it is pulled back down. `grab` also turns gravity off while an edge is held, so `GravityScale` 0 means held to the ground or to an edge.

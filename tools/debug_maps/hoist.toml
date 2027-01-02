@@ -3,12 +3,28 @@
 #
 # See door_room.toml for the units.
 
+# The floor, around the lowered tiles under the deck of the hoist.
 [[tiles]]
 at = [-16, -14]
-size = [28, 24]
+size = [28, 7]
 ground = "Concrete"
 
-# The platform, 3.6 m up, and the lowered floor under the deck of the hoist.
+[[tiles]]
+at = [-16, -7]
+size = [20, 2]
+ground = "Concrete"
+
+[[tiles]]
+at = [6, -7]
+size = [6, 2]
+ground = "Concrete"
+
+[[tiles]]
+at = [-16, -5]
+size = [28, 15]
+ground = "Concrete"
+
+# The platform, 3.6 m up, and the lowered tiles.
 [[tiles]]
 at = [2, -14]
 size = [10, 7]

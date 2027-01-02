@@ -26,6 +26,7 @@ fn a_whole_city_survives_being_written_and_read() {
         assert_eq!(read.doors, map.doors, "{mode:?}");
         assert_eq!(read.furniture, map.furniture, "{mode:?}");
         assert_eq!(read.lifts, map.lifts, "{mode:?}");
+        assert_eq!(read.hoists, map.hoists, "{mode:?}");
     }
 }
 
