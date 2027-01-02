@@ -12,7 +12,7 @@ Load and follow the `business-brief` skill at `~/.codex/skills/business-brief/SK
 
 ## Working rules
 
-- **Keep code modular.** Give each new concern its own module and plugin. Register plugins in `src/main.rs` and coordinate through shared resources, states, and system sets. Split files that take on a second concern into directory modules like `src/player/`.
+- **Keep code modular.** Give each new concern its own module and plugin. Register plugins in `src/lib.rs` and coordinate through shared resources, states, and system sets. Split files that take on a second concern into directory modules like `src/player/`.
 - **Use Graphify.** Query the graph before searching or reading source files. Check callers before changing a function. Run `graphify update .` after code changes. The generated `graphify-out/` directory is ignored by Git, so build it in a fresh clone.
 - **Use rust-analyzer for Rust work.** Use an available LSP client for definitions, references, types, and diagnostics. If the session has no LSP client, use Graphify for navigation and `rust-analyzer diagnostics .` for diagnostics.
 - **Use the movement skill (mandatory).** Read [.claude/skills/movement/SKILL.md](.claude/skills/movement/SKILL.md) in full before tuning or changing anything about player movement, including the input that drives it. Subagents doing such work must read it too, so say so in their prompt. Keep it current when movement changes.
@@ -47,7 +47,7 @@ To see or measure the running game, write a temporary script file and pass its p
 
 ## Architecture
 
-Plugins in `src/main.rs` coordinate primarily through the `PlayerInput` resource and the `PauseState` and `LifeState` states.
+Plugins in `src/lib.rs` coordinate primarily through the `PlayerInput` resource and the `PauseState` and `LifeState` states.
 
 ### Startup menu
 
@@ -88,6 +88,10 @@ Plugins in `src/main.rs` coordinate primarily through the `PlayerInput` resource
 - Health shifts from cyan through amber to red as it drops. `src/player/energy.rs` owns `Energy`. Sprinting drains it by 10 percentage points per second, down to zero. Spawn and respawn start at full energy. Its palette is white at full, yellow at low levels, and orange near empty.
 - The panel stays nearly still during slow and moderate turns, trails fast turns, and eases back to its resting position. Camera translations leave it in place.
 - `src/ui/hud/threat.rs` draws a translucent arrow around the crosshair towards the nearest red enemy within five tiles of the player. Opacity increases linearly with distance. The arrow follows player yaw and hides during pause or death.
+
+### Android
+
+`tools/android/build.ps1` makes a landscape-only APK from the dev profile, without Gradle or Java code (`NativeActivity`, manifest beside the script). Android loads a library, so the app lives in `src/lib.rs` and `src/main.rs` only calls it; the script alone asks for a `cdylib`. Files the game writes or reads itself go in `core::storage::data_dir()`, never beside the assets, which are read-only inside the APK. Desktop-only crates belong in the `not(target_os = "android")` dependencies.
 
 ### World
 

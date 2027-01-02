@@ -2,8 +2,10 @@
 
 use std::{fs, io::ErrorKind};
 
-use bevy::{asset::io::file::FileAssetReader, prelude::*};
+use bevy::prelude::*;
 use serde::Deserialize;
+
+use super::storage::data_dir;
 
 const FILE: &str = "settings.toml";
 
@@ -78,7 +80,7 @@ impl Difficulty {
 }
 
 fn load() -> Settings {
-    let path = FileAssetReader::get_base_path().join(FILE);
+    let path = data_dir().join(FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Settings::default(),

@@ -2,7 +2,9 @@
 
 use std::{fs, io::ErrorKind, path::PathBuf};
 
-use bevy::{asset::io::file::FileAssetReader, prelude::*};
+use bevy::prelude::*;
+
+use crate::core::storage::data_dir;
 
 const FILE: &str = "recent-seeds.txt";
 const LIMIT: usize = 7;
@@ -15,7 +17,7 @@ pub(super) struct SeedHistory {
 
 impl SeedHistory {
     pub(super) fn load() -> Self {
-        Self::read(FileAssetReader::get_base_path().join(FILE))
+        Self::read(data_dir().join(FILE))
     }
 
     pub(super) fn read(path: PathBuf) -> Self {

@@ -85,11 +85,25 @@ The Difficulty button in startup **Settings** changes the level for the current 
 | Middle | 100% | 2 s |
 | Senior | 125% | 1.5 s |
 
+## Android
+
+`tools/android/build.ps1` builds `target/android/arm64-v8a/walkr.apk`, debug-signed and locked to landscape, for Android 12 or later. `-Abi x86_64` builds for the emulator instead, and `-Install` installs the result on the connected device.
+
+It needs `ANDROID_HOME` with an NDK, build tools and a platform, a JDK, and the Rust targets:
+
+```
+rustup target add aarch64-linux-android x86_64-linux-android
+powershell -ExecutionPolicy Bypass -File tools/android/build.ps1 -Install
+```
+
+On Android, `settings.toml` and `recent-seeds.txt` live in the app's private folder, so the defaults apply unless a file is put there. Command-line options do not exist.
+
 ## Layout
 
-Each concern is a plugin registered in `src/main.rs`.
+Each concern is a plugin registered in `src/lib.rs`.
 
 - `input/mod.rs`: devices to `PlayerInput`. Add new actions and bindings here; gameplay never reads devices.
+- `core/storage.rs`: the folder for files the game reads and writes itself.
 - `core/settings.rs`: parses `settings.toml` into the `Settings` resource; defaults live in its `Default` impls. Add new user options there.
 - `input/touch/`: on-screen joystick, jump, crouch, use, throw, scan and menu buttons and drag to look (pushing the joystick far forward sprints); adds to `PlayerInput`. Gesture handling lives in `mod.rs` and the overlay lives in `controls.rs`.
 - `ui/pause.rs`: `PauseState` and the pause menu, including the player's stats and Main Menu. Pausing stops virtual time, which halts physics.

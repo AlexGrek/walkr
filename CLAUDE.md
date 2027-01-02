@@ -10,7 +10,7 @@ First-person demo on Bevy 0.20 and Avian 0.8 (physics). See `README.md` for the 
 
 ## Working rules
 
-**Keep code modular.** The feature set will keep growing. A new concern gets its own module and plugin, registered in `src/main.rs`, and talks to the others through shared resources, states and system sets. When a file takes on a second concern, split it into a directory module like `player/`.
+**Keep code modular.** The feature set will keep growing. A new concern gets its own module and plugin, registered in `src/lib.rs`, and talks to the others through shared resources, states and system sets. When a file takes on a second concern, split it into a directory module like `player/`.
 
 **Use graphify (mandatory).** Query the graph before searching or reading files to learn how code connects, and run `graphify update .` after changing code (no LLM needed).
 
@@ -58,7 +58,7 @@ Dependencies build at `opt-level = 3` even in dev, so the first build is slow an
 
 ## Architecture
 
-Each concern is a plugin registered in `src/main.rs`. Plugins communicate through shared types, not by calling each other: the `PlayerInput` resource and the `PauseState` and `LifeState` states.
+Each concern is a plugin registered in `src/lib.rs`. Plugins communicate through shared types, not by calling each other: the `PlayerInput` resource and the `PauseState` and `LifeState` states.
 
 **Input flow.** Devices → `PlayerInput` → gameplay. Menus read devices directly for their own navigation and shortcuts.
 
@@ -170,6 +170,8 @@ Main Menu on the pause or death screen returns to the startup menu's home page. 
 **No flicker.** Two surfaces that face the same way must never lie in the same plane, or they flicker through each other. So the Blender scripts export every model without back faces (`use_backface_culling`, a test checks it), pipes and station cabs are drawn slightly larger than the space they fill, girders slightly narrower, and rolled-up door slats end inside the lintel. Give anything new that ends flush with a wall or floor a few millimetres of its own.
 
 **Failed assets.** `src/rendering/fallback.rs` (`FallbackPlugin`) makes missing assets visible: a model with a `FallbackBox` next to its `WorldAssetRoot` becomes a red unlit block of that size, and any `Image` that fails to load is replaced in place, under the same handle, with a purple one. New props must add `FallbackBox`.
+
+**Android.** `tools/android/build.ps1` makes a landscape-only APK from the dev profile, without Gradle or Java code (`NativeActivity`, manifest beside the script). Android loads a library, so the app lives in `src/lib.rs` and `src/main.rs` only calls it; the script alone asks for a `cdylib`. Files the game writes or reads itself go in `core::storage::data_dir()`, never beside the assets, which are read-only inside the APK. Desktop-only crates belong in the `not(target_os = "android")` dependencies.
 
 **Debug runs.** `src/debug/` activates with `--debug-file` or `--debug`. Its `run_script` runs in `First`, before time advances, and only once `GamePhase::Playing` is reached, so frame counts start with the city; and sends ordinary keyboard and touch messages, so scripted input takes the same path as real input, which it drops. Time is frozen while a screenshot is pending, to keep runs reproducible. Gameplay code must not depend on the `Script` resource; only `pause_on_focus_loss` and `capture_cursor` check it, so a debug run neither pauses on focus loss nor takes the cursor. It runs without vsync, so frame times show the real cost.
 

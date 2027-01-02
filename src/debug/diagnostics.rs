@@ -6,6 +6,8 @@ use std::{
 
 use avian3d::prelude::{GravityScale, LinearVelocity};
 use bevy::{
+    diagnostic::DiagnosticsStore,
+    platform::time::Instant,
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
@@ -66,4 +68,62 @@ pub(super) fn print_info(world: &mut World, script: &mut Script) {
     );
     script.measured = Duration::ZERO;
     script.measured_frames = 0;
+
+    script
+        .gpu
+        .sort_by(|(_, a), (_, b)| b.mean().total_cmp(&a.mean()));
+    for (path, pass) in &mut script.gpu {
+        if pass.count > 0 {
+            println!("gpu {path} {:.3}ms", pass.mean());
+        }
+        (pass.sum, pass.count) = (0.0, 0);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GpuPass {
+    /// The latest measurement already counted; a frame can pass without a new one.
+    last: Option<Instant>,
+    sum: f64,
+    count: u32,
+}
+
+impl GpuPass {
+    fn mean(&self) -> f64 {
+        self.sum / f64::from(self.count.max(1))
+    }
+}
+
+/// Adds the newest GPU time of each render pass, present only with `RenderDiagnosticsPlugin`.
+pub(super) fn sample_gpu(world: &World, script: &mut Script) {
+    let Some(store) = world.get_resource::<DiagnosticsStore>() else {
+        return;
+    };
+    for diagnostic in store.iter() {
+        let path = diagnostic.path().as_str();
+        let Some(measurement) = diagnostic.measurement() else {
+            continue;
+        };
+        if !path.ends_with("/elapsed_gpu") {
+            continue;
+        }
+        let index = match script.gpu.iter().position(|(known, _)| known == path) {
+            Some(index) => index,
+            None => {
+                script.gpu.push((path.to_owned(), GpuPass::default()));
+                script.gpu.len() - 1
+            }
+        };
+        let pass = &mut script.gpu[index].1;
+        if pass.last != Some(measurement.time) {
+            pass.last = Some(measurement.time);
+            // Each camera records the same pass name, all with the frame's one timestamp.
+            pass.sum += diagnostic
+                .measurements()
+                .filter(|earlier| earlier.time == measurement.time)
+                .map(|earlier| earlier.value)
+                .sum::<f64>();
+            pass.count += 1;
+        }
+    }
 }

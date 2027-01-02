@@ -17,6 +17,7 @@ use bevy::{
     prelude::*,
     render::{ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache},
     time::{TimeSystems, TimeUpdateStrategy},
+    winit::WinitSettings,
 };
 
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
 
 use self::{
     device::{drop_real_input, send_key, send_touch},
-    diagnostics::{print_info, take_screenshot},
+    diagnostics::{GpuPass, print_info, sample_gpu, take_screenshot},
     steps::{STEPS, Step, USAGE, load_steps},
 };
 
@@ -82,7 +83,10 @@ fn play(app: &mut App, steps: VecDeque<Step>) {
         last_run: Instant::now(),
         measured: Duration::ZERO,
         measured_frames: 0,
+        gpu: default(),
     })
+    // Bevy slows an unfocused window to 60 Hz, which would cap every measured frame.
+    .insert_resource(WinitSettings::continuous())
     .add_systems(
         OnExit(GamePhase::Playing),
         stop_script.run_if(not(in_state(GamePhase::Loading))),
@@ -134,6 +138,8 @@ pub struct Script {
     /// Wall-clock time and number of frames since the last `info`, without screenshots.
     measured: Duration,
     measured_frames: u32,
+    /// GPU time per render pass since the last `info`, with `--gpu-passes`.
+    gpu: Vec<(String, GpuPass)>,
 }
 
 #[derive(Component)]
@@ -148,6 +154,7 @@ fn run_script(world: &mut World) {
         if !script.capturing && script.frame > 0 {
             script.measured += now - script.last_run;
             script.measured_frames += 1;
+            sample_gpu(world, script);
         }
         script.last_run = now;
 
